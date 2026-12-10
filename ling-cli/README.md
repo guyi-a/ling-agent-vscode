@@ -5,9 +5,9 @@ Ling 的终端客户端（TUI）。它通过 stdio JSON-RPC 连接 Ling sidecar�
 ## 状态
 
 - 版本 `0.1.1`，通过 GitHub Release 分发；**尚未发布到 npm**。
-- 仅支持 Windows x64，要求 Node.js >= 22。
-- 复用 Ling 的配置和会话历史：`%APPDATA%\Ling\config.json`、`%LOCALAPPDATA%\ling-agent\sessions.db`。
-- sidecar 以 `vendor/win32-x64/ling-sidecar.exe` 随包分发，用户不需要安装 Python。
+- 支持 Windows x64 与 macOS arm64，要求 Node.js >= 22。
+- 复用 Ling 的配置和会话历史：Windows 是 `%APPDATA%\Ling\config.json` + `%LOCALAPPDATA%\ling-agent\sessions.db`，macOS 是 `~/.config/ling-agent/config.json` + `~/Library/Application Support/ling-agent/sessions.db`。
+- sidecar 以 `vendor/<platform>-<arch>/ling-sidecar[.exe]` 随包分发，用户不需要安装 Python。
 
 ## 开发
 
@@ -17,6 +17,7 @@ npm install
 npm run build
 node bin/ling.js --check
 node bin/ling.js --workspace E:\some-workspace
+node bin/ling.js --prompt "列出当前目录"   # 启动即发送一条任务
 ```
 
 `npm run dev -- --workspace E:\some-workspace` 可以直接用 `tsx` 跑源码。
@@ -41,6 +42,7 @@ node scripts/tui-smoke.mjs
 ```powershell
 ling                 # 新建会话
 ling --continue      # 继续该工作区最近一次会话
+ling --prompt "任务"  # 启动后立即把该任务发给 Ling，TUI 保持运行
 ling --check         # 只握手并打印 snapshot，不进入 TUI
 ling --help
 ```
@@ -110,18 +112,21 @@ ling (Node/TypeScript + Ink)
 
 ## 打包
 
-```powershell
-cd E:\毕业论文\ling-vscode
-npm run build:sidecar
+```bash
+cd ling-vscode
+LING_PYTHON_PATH=../.venv/bin/python LING_SIDECAR_TARGET=darwin-arm64 npm run build:sidecar
 
-cd ..\ling-cli
+cd ../ling-cli
 npm run build
-npm run build:sidecar   # 复制 exe 到 vendor/win32-x64
+npm run build:sidecar   # 复制到 vendor/<platform>-<arch>/
 npm run build:skills    # 复制 .agents/skills 到 skills/
 npm pack --dry-run      # prepack 会自动再执行上面三步
 ```
 
-`vendor/` 和 `skills/` 是构建产物，不提交到 git。
+- sidecar 不能交叉编译：在 macOS 上产 `darwin-arm64`，在 Windows 上产 `win32-x64`；用 `LING_SIDECAR_TARGET` 指定目标。
+- `npm run build:sidecar:binary` 会调用 `ling-vscode` 的构建脚本（需要 Python 侧已装 `pyinstaller` 与 `ling/requirements.txt`）。
+- 本地安装：`npm run build && npm run build:sidecar && npm link`，之后 `ling` 就在 PATH 上。
+- `vendor/` 和 `skills/` 是构建产物，不提交到 git。
 
 ## 测试
 
@@ -129,13 +134,13 @@ npm pack --dry-run      # prepack 会自动再执行上面三步
 npm test
 ```
 
-当前 47 个测试：35 个 Ink/交互测试、3 个 Markdown 渲染测试、6 个 config 测试、3 个 RPC 测试。CI 在 `.github/workflows/ling-cli.yml` 里跑 `npm ci` + `npm test`。
+当前 55 个测试：36 个 Ink/交互测试、7 个参数解析测试、3 个 Markdown 渲染测试、6 个 config 测试、3 个 RPC 测试。CI 在 `.github/workflows/ling-cli.yml` 里跑 `npm ci` + `npm test`。
 
 真实 sidecar 冒烟（调用模型）：`node scripts/tui-smoke.mjs`，覆盖聊天、审批、`/last` diff、`/history` 选择恢复。
 
 ## 限制
 
-- 仅 Windows x64；跨平台需要拆出 `@ling/sidecar-<platform>-<arch>` 平台包。
+- 支持 Windows x64 与 macOS arm64；对外发布前建议拆出 `@ling/sidecar-<platform>-<arch>` 平台包，避免单个 tarball 同时带两份 sidecar。
 - 输入仍是单行；Alt+Enter 多行输入待补。
 - 已完成消息已用 `<Static>` 写入 scrollback；动态区域只保留当前 run 和输入控件。
 - 不做图片内联；附件通过 `/attach` 按路径接入，代码索引未接。

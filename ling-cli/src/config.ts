@@ -68,6 +68,8 @@ export interface CliOptions {
   storageRoot?: string;
   debugLog?: string;
   python?: string;
+  /** Task to submit as soon as the TUI is mounted. */
+  prompt?: string;
   resume: boolean;
   check: boolean;
   noColor: boolean;
@@ -349,8 +351,11 @@ export function resolveSidecar(options: CliOptions): SidecarLaunch {
         "ling-sidecar executable, or run from a Ling source checkout.",
     );
   }
+  const defaultPython = process.platform === "win32" ? "python" : "python3";
   const python =
-    options.python ?? process.env.LING_PYTHON_PATH?.trim() ?? "python";
+    options.python ??
+    process.env.LING_PYTHON_PATH?.trim() ??
+    defaultPython;
   return {
     kind: "python",
     command: python,

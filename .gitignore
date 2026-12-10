@@ -10,6 +10,9 @@ ling-cli/skills/
 ling-cli/*.tgz
 ling-cli/build/
 ling-cli/dist-tests/
+# Local scratch
+.tmp/
+
 # Python
 **/__pycache__/
 *.py[cod]

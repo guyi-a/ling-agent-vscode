@@ -400,8 +400,14 @@ test("edits Ling config with /config and masks secrets", async () => {
   const appData = await mkdtemp(
     path.join(os.tmpdir(), "ling-cli-config-"),
   );
-  const previous = process.env.APPDATA;
+  // The config editor writes the platform default path. Isolate both roots so
+  // this test never touches the developer's real Ling config on macOS.
+  const previousAppData = process.env.APPDATA;
+  const previousXdg = process.env.XDG_CONFIG_HOME;
   process.env.APPDATA = appData;
+  if (process.platform !== "win32") {
+    process.env.XDG_CONFIG_HOME = appData;
+  }
   const state = snapshot();
   const fake = new FakeClient(state);
   const app = renderApp(fake, state);
@@ -436,7 +442,10 @@ test("edits Ling config with /config and masks secrets", async () => {
     app.stdin.write("\r");
     await delay(160);
 
-    const configPath = path.join(appData, "Ling", "config.json");
+    const configPath =
+      process.platform === "win32"
+        ? path.join(appData, "Ling", "config.json")
+        : path.join(appData, "ling-agent", "config.json");
     const saved = JSON.parse(
       await readFile(configPath, "utf8"),
     ) as Record<string, unknown>;
@@ -447,10 +456,15 @@ test("edits Ling config with /config and masks secrets", async () => {
     assert.match(app.lastFrame() ?? "", /Saved model/);
   } finally {
     app.unmount();
-    if (previous === undefined) {
+    if (previousAppData === undefined) {
       delete process.env.APPDATA;
     } else {
-      process.env.APPDATA = previous;
+      process.env.APPDATA = previousAppData;
+    }
+    if (previousXdg === undefined) {
+      delete process.env.XDG_CONFIG_HOME;
+    } else {
+      process.env.XDG_CONFIG_HOME = previousXdg;
     }
     await rm(appData, { recursive: true, force: true });
   }
@@ -1228,5 +1242,28 @@ test("lists background tasks and stops one", async () => {
   );
   assert.ok(stopped);
   assert.equal(stopped.params.taskId, "task-1");
+  app.unmount();
+});
+
+test("sends the --prompt task once after mounting", async () => {
+  const state = snapshot();
+  const fake = new FakeClient(state);
+  const app = render(
+    <App
+      client={fake as unknown as SidecarClient}
+      workspace={"E:\\probe"}
+      model="deepseek-flash"
+      initialMode="manual"
+      initialEffort="low"
+      initialSnapshot={state}
+      initialPrompt="  列出当前目录  "
+    />,
+  );
+  await delay(80);
+  const starts = fake.calls.filter((call) => call.method === "session.start");
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0]?.params.prompt, "列出当前目录");
+  assert.equal(starts[0]?.params.workspaceRoot, "E:\\probe");
+  assert.equal(starts[0]?.params.approvalMode, "manual");
   app.unmount();
 });

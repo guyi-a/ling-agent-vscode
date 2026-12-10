@@ -16,125 +16,8 @@ import {
   type Effort,
 } from "./config.js";
 import { SidecarClient } from "./rpc.js";
+import { parseArgs, USAGE, type ParsedArgs } from "./args.js";
 import type { InitializeResult, SessionSnapshot } from "./types.js";
-
-const USAGE = `Ling terminal client
-
-Usage:
-  ling [options]
-
-Options:
-  -w, --workspace PATH     Workspace to open (default: current directory)
-      --resume, --continue Open the most recent session in this workspace
-      --mode MODE          manual | accept-write | auto | plan
-      --model NAME         Override the configured model
-      --effort LEVEL       low | medium | high | xhigh | max
-      --api PROTOCOL       openai-completions | anthropic-messages
-      --base-url URL       Override the configured API base URL
-      --storage-root PATH  Use a separate Ling state root (debug only)
-      --debug-log PATH     Write sanitized NDJSON diagnostics
-      --python PATH        Python interpreter for a source sidecar
-      --check              Start the sidecar, handshake, and exit
-      --no-color           Disable color output
-  -h, --help               Show this help
-  -v, --version            Show the version
-
-Run \`ling\` in a workspace to open the terminal chat. Use \`ling --check\`
-to verify the sidecar and configuration without calling the model.`;
-
-interface ParsedArgs {
-  workspace?: string;
-  mode?: string;
-  model?: string;
-  effort?: string;
-  api?: string;
-  baseUrl?: string;
-  storageRoot?: string;
-  debugLog?: string;
-  python?: string;
-  resume: boolean;
-  check: boolean;
-  noColor: boolean;
-  help: boolean;
-  version: boolean;
-}
-
-function parseArgs(argv: string[]): ParsedArgs {
-  const parsed: ParsedArgs = {
-    resume: false,
-    check: false,
-    noColor: false,
-    help: false,
-    version: false,
-  };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    const value = (): string => {
-      const next = argv[index + 1];
-      if (next === undefined) {
-        throw new Error(`Missing value for ${arg}.`);
-      }
-      index += 1;
-      return next;
-    };
-    switch (arg) {
-      case "-w":
-      case "--workspace":
-        parsed.workspace = value();
-        break;
-      case "--resume":
-      case "--continue":
-        parsed.resume = true;
-        break;
-      case "--mode":
-        parsed.mode = value();
-        break;
-      case "--model":
-        parsed.model = value();
-        break;
-      case "--effort":
-        parsed.effort = value();
-        break;
-      case "--api":
-        parsed.api = value();
-        break;
-      case "--base-url":
-        parsed.baseUrl = value();
-        break;
-      case "--storage-root":
-        parsed.storageRoot = value();
-        break;
-      case "--debug-log":
-        parsed.debugLog = value();
-        break;
-      case "--python":
-        parsed.python = value();
-        break;
-      case "--check":
-        parsed.check = true;
-        break;
-      case "--no-color":
-        parsed.noColor = true;
-        break;
-      case "-h":
-      case "--help":
-        parsed.help = true;
-        break;
-      case "-v":
-      case "--version":
-        parsed.version = true;
-        break;
-      default:
-        if (arg.startsWith("-")) {
-          throw new Error(`Unknown option: ${arg}.`);
-        }
-        throw new Error(
-          `Unexpected argument: ${arg}. Use --help for usage.`,
-        );
-    }
-  }
-  return parsed;
-}
 
 function parseChoice<T extends string>(
   value: string | undefined,
@@ -201,6 +84,7 @@ function buildOptions(
     storageRoot: parsed.storageRoot,
     debugLog: parsed.debugLog,
     python: parsed.python,
+    prompt: parsed.prompt,
     resume: parsed.resume,
     check: parsed.check,
     noColor: parsed.noColor,
@@ -286,9 +170,11 @@ async function runCheck(
 }
 
 async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const acp = rawArgs[0] === "acp";
   let parsed: ParsedArgs;
   try {
-    parsed = parseArgs(process.argv.slice(2));
+    parsed = parseArgs(acp ? rawArgs.slice(1) : rawArgs);
   } catch (error) {
     process.stderr.write(
       `ling: ${error instanceof Error ? error.message : String(error)}\n`,
@@ -309,6 +195,12 @@ async function main(): Promise<void> {
     process.env.NO_COLOR = "1";
   }
 
+  if (acp && parsed.prompt !== undefined) {
+    process.stderr.write("ling: --prompt cannot be combined with acp.\n");
+    process.exitCode = 2;
+    return;
+  }
+
   let config: ReturnType<typeof loadConfig>;
   let options: CliOptions;
   try {
@@ -325,6 +217,9 @@ async function main(): Promise<void> {
   try {
     if (options.check) {
       await runCheck(config, options);
+    } else if (acp) {
+      const { runAcp } = await import("./acp/index.js");
+      await runAcp(config, options);
     } else {
       const { runTui } = await import("./tui/index.js");
       await runTui(config, options);

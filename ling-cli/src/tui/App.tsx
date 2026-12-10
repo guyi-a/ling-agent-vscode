@@ -264,6 +264,7 @@ interface AppProps {
   initialMode: string;
   initialEffort: string;
   initialSnapshot: SessionSnapshot;
+  initialPrompt?: string;
   initialNotice?: string;
 }
 
@@ -916,6 +917,7 @@ export function App({
   initialMode,
   initialEffort,
   initialSnapshot,
+  initialPrompt,
   initialNotice,
 }: AppProps) {
   const { exit } = useApp();
@@ -1346,6 +1348,18 @@ export function App({
     },
     [client, effort, mode, readOnly, workspace],
   );
+
+  // `--prompt` injects one task after the first frame, so the client event
+  // subscription above is already live before the run starts streaming.
+  const initialPromptSent = useRef(false);
+  useEffect(() => {
+    const prompt = initialPrompt?.trim();
+    if (!prompt || initialPromptSent.current) {
+      return;
+    }
+    initialPromptSent.current = true;
+    void sendPrompt(prompt, []);
+  }, [initialPrompt, sendPrompt]);
 
   const cycleMode = useCallback(async () => {
     if (busy) {

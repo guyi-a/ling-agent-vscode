@@ -1,0 +1,488 @@
+import {
+  buildSidecarEnv,
+  resolveSidecar,
+  type CliOptions,
+  type LingConfig,
+} from "../config.js";
+import { SidecarClient } from "../rpc.js";
+import type {
+  ApprovalRequest,
+  JsonObject,
+  SessionSnapshot,
+  TimelineEntry,
+  UiEvent,
+} from "../types.js";
+import {
+  ACP_METHODS,
+  type AcpToolCall,
+  type PermissionOption,
+  type StopReason,
+} from "./protocol.js";
+
+/** The subset of SidecarClient the bridge needs; tests inject a fake. */
+export interface SidecarLike {
+  start(): Promise<void>;
+  call<T = unknown>(
+    method: string,
+    params?: JsonObject,
+    timeoutMs?: number,
+  ): Promise<T>;
+  onEvent(listener: (event: UiEvent) => void): () => void;
+  close(): Promise<void>;
+}
+
+export interface BridgeDeps {
+  sessionId: string;
+  cwd: string;
+  config: LingConfig;
+  options: CliOptions;
+  notify: (method: string, params: JsonObject) => void;
+  requestPermission: (
+    sessionId: string,
+    toolCall: AcpToolCall,
+    options: PermissionOption[],
+  ) => Promise<JsonObject | null>;
+  log: (line: string) => void;
+  /** Test seam; production spawns the Ling sidecar. */
+  createClient?: () => SidecarLike;
+}
+
+const TOOL_KIND_BY_NAME: Record<string, string> = {
+  read_file: "read",
+  list_files: "read",
+  write_file: "edit",
+  edit_file: "edit",
+  run_command: "execute",
+  search: "search",
+  grep: "search",
+  glob: "search",
+  web_search: "search",
+  web_fetch: "fetch",
+  ask_user: "other",
+};
+
+const TOOL_STATUS: Record<string, string> = {
+  requested: "pending",
+  waiting: "pending",
+  running: "in_progress",
+  completed: "completed",
+  success: "completed",
+  failed: "failed",
+  cancelled: "failed",
+};
+
+function toolKind(entry: TimelineEntry): string {
+  const name = String(entry.tool?.name ?? entry.tool?.action ?? "");
+  return TOOL_KIND_BY_NAME[name] ?? "other";
+}
+
+/** ACP tool statuses only advance; snapshots can replay an older status mid-run. */
+const TOOL_STATUS_RANK: Record<string, number> = {
+  pending: 0,
+  in_progress: 1,
+  completed: 2,
+  failed: 2,
+};
+
+function toolStatus(entry: TimelineEntry): string {
+  const status = String(entry.tool?.status ?? "pending").toLowerCase();
+  return TOOL_STATUS[status] ?? "in_progress";
+}
+
+function toolTitle(entry: TimelineEntry): string {
+  const name = String(entry.tool?.name ?? "tool");
+  const detail = entry.tool?.target ?? entry.tool?.action ?? "";
+  return detail ? `${name}: ${detail}` : name;
+}
+
+function toolCallFromEntry(entry: TimelineEntry, index: number): AcpToolCall | null {
+  const tool = entry.tool;
+  if (!tool) {
+    return null;
+  }
+  const toolCallId =
+    String(tool.id ?? "") || `${entry.runId ?? "run"}:${index}`;
+  return {
+    toolCallId,
+    title: toolTitle(entry),
+    kind: toolKind(entry),
+    status: toolStatus(entry),
+    ...(tool.details && tool.details.length > 0
+      ? {
+          content: tool.details.map((line) => ({
+            type: "content",
+            content: { type: "text", text: line },
+          })),
+        }
+      : {}),
+    ...(tool.detail ? { rawInput: tool.detail } : {}),
+  };
+}
+
+function freshPermissionOptions(approval: ApprovalRequest): PermissionOption[] {
+  const options: PermissionOption[] = [
+    { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+  ];
+  if (approval.allowAlways?.kind) {
+    options.push({
+      optionId: "allow_always",
+      name: approval.allowAlways.label ?? "Always allow",
+      kind: "allow_always",
+    });
+  }
+  options.push({
+    optionId: "reject_once",
+    name: "Reject",
+    kind: "reject_once",
+  });
+  return options;
+}
+
+/** One Ling sidecar process backing one ACP session. */
+export class AcpSessionBridge {
+  private readonly deps: BridgeDeps;
+  private client: SidecarLike | null = null;
+  private snapshot: SessionSnapshot | null = null;
+  private promptDone: ((reason: StopReason) => void) | null = null;
+  private active = false;
+  private disposed = false;
+  private readonly pendingApprovals = new Set<string>();
+  private readonly emittedToolCalls = new Map<string, string>();
+  private readonly answeredQuestions = new Set<string>();
+
+  constructor(deps: BridgeDeps) {
+    this.deps = deps;
+  }
+
+  get sessionId(): string {
+    return this.deps.sessionId;
+  }
+
+  async start(): Promise<void> {
+    const options: CliOptions = {
+      ...this.deps.options,
+      workspace: this.deps.cwd,
+    };
+    const client: SidecarLike = this.deps.createClient
+      ? this.deps.createClient()
+      : new SidecarClient({
+          launch: resolveSidecar(options),
+          env: buildSidecarEnv(this.deps.config, options),
+          debugLog: options.debugLog,
+          redact: (text) => text,
+        });
+    await client.start();
+    try {
+      const initialized = await client.call<{ protocolVersion: number }>(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientInfo: { name: "ling-acp", version: "0.1.1" },
+        },
+        20_000,
+      );
+      if (initialized.protocolVersion !== 1) {
+        throw new Error(
+          `Unsupported sidecar protocol: ${initialized.protocolVersion}`,
+        );
+      }
+      client.onEvent((event) => {
+        this.handleEvent(event).catch((cause) => {
+          this.deps.log(
+            `event handling failed: ${
+              cause instanceof Error ? cause.message : String(cause)
+            }`,
+          );
+        });
+      });
+      // Start from a clean conversation: ACP clients create one session per chat.
+      await client.call("session.new", {}, 20_000);
+      this.client = client;
+    } catch (error) {
+      await client.close();
+      throw error;
+    }
+  }
+
+  async prompt(text: string): Promise<StopReason> {
+    const client = this.requireClient();
+    if (this.active) {
+      throw new Error("prompt already in progress");
+    }
+    this.active = true;
+    const done = new Promise<StopReason>((resolve) => {
+      this.promptDone = resolve;
+    });
+    try {
+      await client.call(
+        "session.start",
+        {
+          prompt: text,
+          workspaceRoot: this.deps.cwd,
+          approvalMode: this.deps.options.mode,
+          reasoning: this.deps.options.effort,
+          attachments: [],
+          selections: [],
+          activePaths: [],
+        },
+        30_000,
+      );
+      return await done;
+    } finally {
+      this.active = false;
+      this.promptDone = null;
+    }
+  }
+
+  async cancel(): Promise<void> {
+    const client = this.client;
+    if (!client) {
+      return;
+    }
+    try {
+      await client.call("session.cancel", {}, 60_000);
+    } catch {
+      // The sidecar may already be idle.
+    }
+  }
+
+  async setMode(modeId: string): Promise<void> {
+    const client = this.requireClient();
+    const allowed = ["manual", "accept-write", "auto", "plan"];
+    if (!allowed.includes(modeId)) {
+      throw new Error(`unsupported mode: ${modeId}`);
+    }
+    await client.call("session.setMode", { mode: modeId }, 20_000);
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    const client = this.client;
+    this.client = null;
+    if (client) {
+      await client.close().catch(() => undefined);
+    }
+    if (this.promptDone) {
+      this.promptDone("cancelled");
+      this.promptDone = null;
+    }
+  }
+
+  private requireClient(): SidecarLike {
+    if (!this.client) {
+      throw new Error("ACP session is not started");
+    }
+    return this.client;
+  }
+
+  private async handleEvent(event: UiEvent): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    switch (event.type) {
+      case "session.snapshot": {
+        const snapshot = event.snapshot as SessionSnapshot | undefined;
+        if (snapshot) {
+          await this.applySnapshot(snapshot);
+        }
+        return;
+      }
+      case "message.delta": {
+        const delta = typeof event.delta === "string" ? event.delta : "";
+        if (delta) {
+          this.emitUpdate({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: delta },
+            ...(typeof event.messageId === "string"
+              ? { messageId: event.messageId }
+              : {}),
+          });
+        }
+        return;
+      }
+      case "thinking.delta": {
+        const delta = typeof event.delta === "string" ? event.delta : "";
+        if (delta) {
+          this.emitUpdate({
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: delta },
+            ...(typeof event.messageId === "string"
+              ? { messageId: event.messageId }
+              : {}),
+          });
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private emitUpdate(update: JsonObject): void {
+    this.deps.notify(ACP_METHODS.update, {
+      sessionId: this.deps.sessionId,
+      update,
+    });
+  }
+
+  private async applySnapshot(snapshot: SessionSnapshot): Promise<void> {
+    this.snapshot = snapshot;
+    this.emitToolUpdates(snapshot);
+    this.answerQuestions(snapshot);
+    for (const approval of snapshot.pendingApprovals) {
+      if (!this.pendingApprovals.has(approval.id)) {
+        this.pendingApprovals.add(approval.id);
+        void this.resolveApproval(approval).catch((cause) => {
+          this.deps.log(
+            `approval failed: ${
+              cause instanceof Error ? cause.message : String(cause)
+            }`,
+          );
+        });
+      }
+    }
+    const phase = String(snapshot.phase ?? "idle");
+    if (!this.active) {
+      return;
+    }
+    if (phase === "idle") {
+      this.finishPrompt("end_turn");
+    } else if (phase === "cancelled") {
+      this.finishPrompt("cancelled");
+    } else if (phase === "failed") {
+      this.finishPrompt("refusal");
+    }
+  }
+
+  private emitToolUpdates(snapshot: SessionSnapshot): void {
+    const entries = snapshot.entries ?? [];
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      if (entry.kind !== "tool") {
+        continue;
+      }
+      const call = toolCallFromEntry(entry, index);
+      if (!call) {
+        continue;
+      }
+      const previousStatus = this.emittedToolCalls.get(call.toolCallId);
+      if (previousStatus === undefined) {
+        this.emittedToolCalls.set(call.toolCallId, call.status);
+        this.emitUpdate({
+          sessionUpdate: "tool_call",
+          ...call,
+        });
+      } else if (
+        previousStatus !== call.status &&
+        (TOOL_STATUS_RANK[call.status] ?? 0) >
+          (TOOL_STATUS_RANK[previousStatus] ?? 0)
+      ) {
+        this.emittedToolCalls.set(call.toolCallId, call.status);
+        this.emitUpdate({
+          sessionUpdate: "tool_call_update",
+          toolCallId: call.toolCallId,
+          title: call.title,
+          status: call.status,
+        });
+      }
+    }
+  }
+
+  private answerQuestions(snapshot: SessionSnapshot): void {
+    const client = this.client;
+    if (!client) {
+      return;
+    }
+    for (const question of snapshot.pendingQuestions ?? []) {
+      const callId = question.callId;
+      if (!callId || this.answeredQuestions.has(callId)) {
+        continue;
+      }
+      this.answeredQuestions.add(callId);
+      void client
+        .call("question.answer", { callId, cancelled: true }, 10_000)
+        .catch(() => undefined);
+      this.emitUpdate({
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: "Ling asked an interactive question; Orca cannot answer it yet, so it was cancelled.",
+        },
+      });
+    }
+  }
+
+  private async resolveApproval(approval: ApprovalRequest): Promise<void> {
+    const client = this.requireClient();
+    const toolCall: AcpToolCall = {
+      toolCallId: approval.id,
+      title: [approval.tool, approval.action, approval.target]
+        .filter(Boolean)
+        .join(" "),
+      kind: "other",
+      status: "pending",
+      ...(approval.reason
+        ? {
+            content: [
+              {
+                type: "content",
+                content: { type: "text", text: approval.reason },
+              },
+            ],
+          }
+        : {}),
+      ...(approval.arguments ? { rawInput: approval.arguments } : {}),
+    };
+    try {
+      const outcome = await this.deps.requestPermission(
+        this.deps.sessionId,
+        toolCall,
+        freshPermissionOptions(approval),
+      );
+      const selected =
+        outcome &&
+        typeof outcome === "object" &&
+        (outcome as JsonObject).outcome &&
+        typeof (outcome as JsonObject).outcome === "object"
+          ? String(
+              ((outcome as JsonObject).outcome as JsonObject).optionId ?? "",
+            )
+          : "";
+      const approved = selected === "allow_once" || selected === "allow_always";
+      const remember = selected === "allow_always";
+      if (
+        approved &&
+        remember &&
+        approval.allowAlways?.kind === "mode" &&
+        approval.allowAlways.mode
+      ) {
+        await client
+          .call("session.setMode", { mode: approval.allowAlways.mode }, 20_000)
+          .catch(() => undefined);
+      }
+      await client.call(
+        "approval.resolve",
+        {
+          approvalId: approval.id,
+          effectDigest: approval.effectDigest,
+          approved,
+          remember,
+        },
+        20_000,
+      );
+    } finally {
+      this.pendingApprovals.delete(approval.id);
+    }
+  }
+
+  private finishPrompt(reason: StopReason): void {
+    const resolve = this.promptDone;
+    this.promptDone = null;
+    if (resolve) {
+      resolve(reason);
+    }
+  }
+}

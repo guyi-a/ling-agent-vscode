@@ -4,6 +4,7 @@ import { render } from "ink";
 import {
   buildSidecarEnv,
   packageVersion,
+  requireApiKey,
   resolveSidecar,
   type CliOptions,
   type LingConfig,
@@ -32,6 +33,10 @@ export async function runTui(
 
   const apiKey =
     typeof config.apiKey === "string" ? config.apiKey.trim() : "";
+  const initialPrompt = options.prompt?.trim() || undefined;
+  if (initialPrompt) {
+    requireApiKey(config);
+  }
   const launch = resolveSidecar(options);
   const env = buildSidecarEnv(config, options);
   const client = new SidecarClient({
@@ -95,6 +100,7 @@ export async function runTui(
         initialMode={snapshot.approvalMode ?? options.mode}
         initialEffort={options.effort}
         initialSnapshot={snapshot}
+        initialPrompt={initialPrompt}
         initialNotice={
           apiKey
             ? undefined

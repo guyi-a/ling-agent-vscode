@@ -16,9 +16,11 @@
     "vscode"
   ],
   "os": [
+    "darwin",
     "win32"
   ],
   "cpu": [
+    "arm64",
     "x64"
   ],
   "bin": {
@@ -39,6 +41,7 @@
     "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "build:test": "node scripts/clean-dist-tests.mjs && tsc -p tsconfig.test.json",
     "build:sidecar": "node scripts/copy-sidecar.mjs",
+    "build:sidecar:binary": "npm --prefix ../ling-vscode run build:sidecar",
     "build:skills": "node scripts/copy-skills.mjs",
     "dev": "tsx src/index.ts",
     "check": "npm run build && node bin/ling.js --check",
