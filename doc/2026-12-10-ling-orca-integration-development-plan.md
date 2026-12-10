@@ -23,7 +23,13 @@
 
 **完成结果：** `orca-src` 的 `node_modules` 可用（vitest/tsc/vite 均可解析），`build:packages` 成功，三套 typecheck 可跑；darwin sidecar 24.2 MB 产出到 `ling-vscode/resources/sidecar/ling-sidecar` 并复制到 `ling-cli/vendor/darwin-arm64/`。
 
-**遗留：** 为绕开 Electron 二进制下载（实测 12 分钟仅 2 MB），依赖安装用了 `--ignore-scripts`，本机 `node_modules/electron/dist` 不存在。要跑 `pnpm dev` 前需执行 `pnpm run ensure:electron-runtime`（或 `pnpm rebuild electron`）。
+**Electron 环境补齐（2026-12-10 17:00）：**
+- 依赖安装先用 `pnpm install --frozen-lockfile --ignore-scripts` 绕开 Electron 二进制下载（GitHub CDN 实测 12 分钟仅 2 MB）。
+- 改用镜像安装成功：`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electron/install.js` → Electron **45.6.1** 落地到 `node_modules/electron/dist`，`env -u ELECTRON_RUN_AS_NODE node_modules/.bin/electron --version` = `v45.6.1`。
+- `pnpm run ensure:electron-runtime` 通过（node-gyp 12.4.0 + Apple clang 21，重新编译 native 模块，退出码 0）。
+- 注意：本会话由 Orca 终端拉起，环境里带 `ELECTRON_RUN_AS_NODE=1`；`pnpm dev` 的启动器会主动删掉该变量，手工验证 Electron 时也要 `env -u ELECTRON_RUN_AS_NODE`。
+
+**文档位置：** 设计文档与开发计划已从仓库根移到 `doc/` 下。
 
 ## 1. 阶段一：Ling 作为 Orca 终端 Agent
 
