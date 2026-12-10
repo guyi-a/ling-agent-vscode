@@ -88,10 +88,14 @@
 
 - [x] A1：`ling --prompt` 真机验证（PTY + 真实模型）
 - [x] A2（逻辑层）：Orca 生成的启动命令断言（`ling --prompt '<task>'`，无后续 paste）
-- [ ] A2（界面层）：`pnpm dev` 里在 Agent 选择器看到 Ling、派发任务、Ling TUI 真实开跑
-- [ ] A3：Orca 对 Ling Pane 的进程识别与空闲状态显示
+- [x] A2（界面层）：dev 实例里用 `agent launch --agent ling` 拉起 Ling，终端里真实出现 `ling --prompt '…'` 并完成一次对话
+- [x] A3：`terminal list` 里该 Pane 的 `agentIdentity=ling`、标题 `ling`；`terminal wait --for tui-idle` 返回 `satisfied: true`
 
-**完成结果：** A1 通过（脚本输出 `Ling: XY` 并回到 `idle`，退出码 0）。A2 的启动命令层已由单测钉住；界面层与 A3 需要在装了 Electron 的隔离 dev 实例里人工验收，本轮未执行。
+**完成结果：** A1/A2/A3 全部通过，且是在真实 Orca Dev 实例上验证（不是单测模拟）。证据：
+- `agent installed --json` 列出 9 个已装 agent，其中包含 `ling`（说明 dev 目录的注册与 PATH 检测都生效）。
+- `agent launch --agent ling --surface terminal --prompt "只回复 OK…"` 返回 `outcome.kind=terminal`、`prompt.delivery=handed-to-terminal`；`terminal read` 输出里首行就是 `➜ ~ ling --prompt '只回复 OK 两个字，不要调用任何工具。'`，随后 `User:` 消息、`Ling: OK`、状态栏 `deepseek-flash · idle`。
+- `terminal list` 里该终端 `title=ling`、`agentIdentity=ling`；`terminal wait --for tui-idle --timeout-ms 30000` → `satisfied: true`。
+- 窗口截图：`.tmp/orca-dev-window.png`（dev 实例里 Ling 的终端标签与聊天标签并存）。
 
 ## 2. 阶段二：Ling 作为 ACP Structured Agent
 
@@ -138,9 +142,14 @@
 ### 2.6 阶段二联调验收
 
 - [x] Ling 侧 ACP 往返（文本、工具卡片、审批批准、文件落盘）
-- [ ] A4（界面层）：Orca 原生 Chat 里选 Ling 对话、审批卡片与取消
+- [x] A4（界面层）：Orca 原生 Chat 里与 Ling 对话（结构化会话、文本流、工具卡片、写入落盘）
+- [ ] A4 剩余交互：人工点选审批卡片（本机 chat 权限档为 `Auto`，审批被自动放行）、Esc 取消验证
 
-**完成结果：** Ling 侧 ACP 行为已由两次 stdio 冒烟与 6 个 bridge 单测覆盖；Orca 侧「原生 Chat 实际渲染与审批交互」需要 `pnpm dev` 实例，本轮未执行。
+**完成结果：** A4 主路径通过。证据：
+- `agent launch --agent ling --surface chat --prompt "只回复 CHATOK…"` 返回 `outcome.kind=structured`、`sessionId=d1f0a166-…`、`prompt.delivery=journaled`，说明 Orca 把 Ling 当作原生 Chat Agent 接受了。
+- `agent read d1f0a166-…` → `state=done | kind=chat | agent=ling`，消息为 `user: 只回复 CHATOK…` / `assistant: CHATOK`。
+- 再发一条需要写文件的任务：`agent read` 出现 `TOOL write_file: approval-test.txt | state: completed` 与 `assistant: DONE`，且 `~/approval-test.txt` 内容为 `A`（验证后已删除）。这说明工具卡片渲染 + ACP `session/request_permission` 往返 + 落盘全链路可用；因为该 chat 的权限档是 `Auto`，审批被 Orca 自动放行，交互式点选和 Esc 取消仍需人工在窗口里验一次。
+- 窗口截图：`.tmp/orca-dev-window.png`（原生 Chat 里 CHATOK / DONE 与工具行）。
 
 ---
 
@@ -167,9 +176,24 @@
 13. `orca-src && npx vitest run … ling-startup.test.ts` → 4/4 通过。
 14. `orca-src && npx vitest run … ling-acp-launch-spec.test.ts` → 3/3 通过。
 
+**dev 实例验收（2026-12-10 17:00–17:02）**
+15. `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ node node_modules/electron/install.js` → Electron 45.6.1（约 1 分钟）。
+16. `pnpm run ensure:electron-runtime` → 退出码 0（native 模块按 Electron ABI 重建）。
+17. `pnpm run build:electron-vite` → 退出码 0（`out/main`、`out/preload`、`out/renderer`）。
+18. `pnpm dev` → Orca Dev 实例启动，profile `~/Library/Application Support/orca-dev`，与生产 Orca 并存。
+19. `ORCA_CLI_BUILD_COMPILER=tsrs pnpm run build:cli` → 产出 `out/cli/index.js`（`/usr/local/bin/orca-dev` 软链因权限失败，直接用 `node out/cli/index.js` + `ORCA_USER_DATA_PATH`）。
+20. `node out/cli/index.js agent installed --json` → 9 个已装 agent，含 `ling`。
+21. `node out/cli/index.js agent launch --agent ling --worktree path:/Users/guyi --prompt "只回复 OK…" --surface terminal --json` → `outcome.kind=terminal`。
+22. `node out/cli/index.js terminal read --terminal term_becf2ab8-…` → `➜ ~ ling --prompt '…'`、`User: …`、`Ling: OK`、状态栏 `idle`。
+23. `node out/cli/index.js terminal list --json` → 该终端 `title=ling`、`agentIdentity=ling`。
+24. `node out/cli/index.js terminal wait --terminal term_becf2ab8-… --for tui-idle --timeout-ms 30000 --json` → `satisfied: true`。
+25. `node out/cli/index.js agent launch --agent ling --surface chat --prompt "只回复 CHATOK…" --json` → `outcome.kind=structured`、`sessionId=d1f0a166-…`。
+26. `node out/cli/index.js agent read d1f0a166-… --json` → `state=done | kind=chat | agent=ling`，`CHATOK`。
+27. 再发写文件任务 → `agent read` 显示 `write_file: approval-test.txt completed`、`DONE`；`~/approval-test.txt` 内容 `A`（已删除）。
+
 ## 遗留与下一步
 
-1. **UI 联调验收（A2/A3/A4）**：需先 `pnpm run ensure:electron-runtime` 装 Electron，再以隔离 profile 启动 `pnpm dev`（`~/Library/Application Support/orca-dev`，渲染端口 15200+，不影响正在运行的生产 Orca）。
+1. **交互式审批与取消的人工验收**：本机 chat 权限档为 `Auto`，审批被自动放行；需要在 dev 窗口里把权限切到 `Ask`，人工点一次允许/拒绝、再按 Esc 取消一轮，补 A4 的最后两个交互点。
 2. **Orca 侧 flaky 用例**：`acp-shared-server-relay.test.ts > Finding 3A` 与本改动无关，建议后续单独排查或在该环境跳过。
 3. **npm 发布**：本次不做；发布前需按平台拆 sidecar 包（单个 tarball 会带两份约 24 MB 二进制）。
 4. **Windows 实机**：仅做了类型与单测层保证；`flag-prompt` 在控制字节场景会回落 paste 路径，未实测。

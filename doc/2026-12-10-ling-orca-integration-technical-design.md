@@ -1,6 +1,6 @@
 # Ling × Orca 两阶段接入技术方案
 
-> 状态：已实施（阶段一、阶段二代码完成；UI 联调验收待补）。实施进度、任务勾选与验证证据见
+> 状态：已实施并完成 dev 实例联调验收（A1–A4 主路径通过；交互式审批/Esc 取消待人工补验）。实施进度、任务勾选与验证证据见
 > [`2026-12-10-ling-orca-integration-development-plan.md`](2026-12-10-ling-orca-integration-development-plan.md)。
 >
 > 范围：让 Ling 先以终端 Agent 形态接入 Orca 的终端 Pane，再以 ACP Structured Agent 形态接入 Orca 原生 Chat。
