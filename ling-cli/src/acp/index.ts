@@ -14,6 +14,7 @@ import {
   ACP_PROTOCOL_VERSION,
   promptText,
   type AcpToolCall,
+  type ElicitationFormRequest,
   type JsonRpcRequest,
   type JsonRpcResponse,
   type PermissionOption,
@@ -42,6 +43,8 @@ class AcpServer {
   private readonly options: CliOptions;
   private nextRequestId = 1;
   private closed = false;
+  /** Whether the client advertised form elicitation in initialize. */
+  private clientSupportsFormElicitation = false;
 
   constructor(config: LingConfig, options: CliOptions) {
     this.config = config;
@@ -152,6 +155,8 @@ class AcpServer {
   ): Promise<unknown> {
     switch (method) {
       case ACP_METHODS.initialize:
+        this.clientSupportsFormElicitation =
+          readElicitationFormCapability(params);
         return {
           protocolVersion: ACP_PROTOCOL_VERSION,
           agentCapabilities: {
@@ -192,6 +197,9 @@ class AcpServer {
       notify: (method, payload) => this.sendNotification(method, payload),
       requestPermission: (targetSessionId, toolCall, permissionOptions) =>
         this.requestPermission(targetSessionId, toolCall, permissionOptions),
+      supportsFormElicitation: () => this.clientSupportsFormElicitation,
+      requestElicitation: (_targetSessionId, form) =>
+        this.sendClientRequest(ACP_METHODS.elicitation, form),
       log: (line) => process.stderr.write(`ling-acp: ${line}\n`),
     });
     await bridge.start();
@@ -231,6 +239,17 @@ class AcpServer {
     toolCall: AcpToolCall,
     options: PermissionOption[],
   ): Promise<JsonObject | null> {
+    return this.sendClientRequest(ACP_METHODS.requestPermission, {
+      sessionId,
+      toolCall,
+      options,
+    });
+  }
+
+  private sendClientRequest(
+    method: string,
+    params: unknown,
+  ): Promise<JsonObject | null> {
     const id = this.nextRequestId;
     this.nextRequestId += 1;
     const response = new Promise<JsonObject | null>((resolve, reject) => {
@@ -239,12 +258,7 @@ class AcpServer {
         reject,
       });
     });
-    this.send({
-      jsonrpc: "2.0",
-      id,
-      method: ACP_METHODS.requestPermission,
-      params: { sessionId, toolCall, options },
-    });
+    this.send({ jsonrpc: "2.0", id, method, params });
     return response;
   }
 
@@ -273,6 +287,22 @@ class AcpServer {
     );
     this.bridges.clear();
   }
+}
+
+function readElicitationFormCapability(params: unknown): boolean {
+  if (!params || typeof params !== "object") {
+    return false;
+  }
+  const capabilities = (params as Record<string, unknown>).clientCapabilities;
+  if (!capabilities || typeof capabilities !== "object") {
+    return false;
+  }
+  const elicitation = (capabilities as Record<string, unknown>).elicitation;
+  if (!elicitation || typeof elicitation !== "object") {
+    return false;
+  }
+  const form = (elicitation as Record<string, unknown>).form;
+  return form !== undefined && form !== null;
 }
 
 function readString(params: unknown, key: string): string | undefined {

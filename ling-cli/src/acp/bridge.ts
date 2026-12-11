@@ -8,6 +8,8 @@ import { SidecarClient } from "../rpc.js";
 import type {
   ApprovalRequest,
   JsonObject,
+  QuestionItem,
+  QuestionRequest,
   SessionSnapshot,
   TimelineEntry,
   UiEvent,
@@ -15,6 +17,9 @@ import type {
 import {
   ACP_METHODS,
   type AcpToolCall,
+  type ElicitationFormRequest,
+  type ElicitationProperty,
+  type ElicitationResponse,
   type PermissionOption,
   type StopReason,
 } from "./protocol.js";
@@ -41,6 +46,13 @@ export interface BridgeDeps {
     sessionId: string,
     toolCall: AcpToolCall,
     options: PermissionOption[],
+  ) => Promise<JsonObject | null>;
+  /** Whether the client advertised ACP form elicitation when it initialized. */
+  supportsFormElicitation: () => boolean;
+  /** Sends an `elicitation/create` request to the client and awaits its answer. */
+  requestElicitation: (
+    sessionId: string,
+    form: ElicitationFormRequest,
   ) => Promise<JsonObject | null>;
   log: (line: string) => void;
   /** Test seam; production spawns the Ling sidecar. */
@@ -136,6 +148,84 @@ function freshPermissionOptions(approval: ApprovalRequest): PermissionOption[] {
     kind: "reject_once",
   });
   return options;
+}
+
+function elicitationPropertyFor(question: QuestionItem): ElicitationProperty {
+  const options = question.options ?? [];
+  const title = question.question;
+  const description = question.header;
+  if (options.length === 0) {
+    return {
+      type: "string",
+      title,
+      ...(description ? { description } : {}),
+    };
+  }
+  const choices = options.map((option) => ({
+    const: option.label,
+    title: option.label,
+    ...(option.description ? { description: option.description } : {}),
+  }));
+  if (question.multiSelect) {
+    return {
+      type: "array",
+      title,
+      ...(description ? { description } : {}),
+      items: { enum: options.map((option) => option.label) },
+    };
+  }
+  return {
+    type: "string",
+    title,
+    ...(description ? { description } : {}),
+    oneOf: choices,
+  };
+}
+
+/** Ling questions map onto one ACP form; the client draws one card per property. */
+function buildElicitationForm(questions: QuestionItem[]): ElicitationFormRequest {
+  const properties: Record<string, ElicitationProperty> = {};
+  const required: string[] = [];
+  for (const question of questions) {
+    const key = question.id;
+    if (!key) {
+      continue;
+    }
+    properties[key] = elicitationPropertyFor(question);
+    required.push(key);
+  }
+  return {
+    mode: "form",
+    message: "",
+    requestedSchema: { properties, required },
+  };
+}
+
+/** ACP form content back to Ling answers: option labels stay selected, typed text is custom. */
+function answersFromElicitation(
+  questions: QuestionItem[],
+  content: Record<string, unknown>,
+): Array<{ id: string; selected: string[]; custom?: string }> {
+  return questions.map((question) => {
+    const labels = new Set((question.options ?? []).map((option) => option.label));
+    const selected: string[] = [];
+    const customParts: string[] = [];
+    for (const raw of [content[question.id]].flat()) {
+      if (typeof raw !== "string") {
+        continue;
+      }
+      if (labels.has(raw)) {
+        selected.push(raw);
+      } else if (raw.trim()) {
+        customParts.push(raw.trim());
+      }
+    }
+    return {
+      id: question.id,
+      selected,
+      ...(customParts.length > 0 ? { custom: customParts.join(" ") } : {}),
+    };
+  });
 }
 
 /** One Ling sidecar process backing one ACP session. */
@@ -316,6 +406,20 @@ export class AcpSessionBridge {
         }
         return;
       }
+      case "question.requested": {
+        const question = event.question as QuestionRequest | undefined;
+        if (question) {
+          await this.handleQuestion(question);
+        }
+        return;
+      }
+      case "question.resolved": {
+        const callId = typeof event.callId === "string" ? event.callId : "";
+        if (callId) {
+          this.answeredQuestions.delete(callId);
+        }
+        return;
+      }
       default:
         return;
     }
@@ -392,25 +496,71 @@ export class AcpSessionBridge {
   }
 
   private answerQuestions(snapshot: SessionSnapshot): void {
+    for (const question of snapshot.pendingQuestions ?? []) {
+      void this.handleQuestion(question);
+    }
+  }
+
+  /** A Ling `ask_user` call: show the client's form, or cancel so the run never blocks. */
+  private async handleQuestion(question: QuestionRequest): Promise<void> {
+    const callId = question.callId;
+    if (!callId || this.answeredQuestions.has(callId)) {
+      return;
+    }
+    this.answeredQuestions.add(callId);
     const client = this.client;
     if (!client) {
       return;
     }
-    for (const question of snapshot.pendingQuestions ?? []) {
-      const callId = question.callId;
-      if (!callId || this.answeredQuestions.has(callId)) {
-        continue;
+    if (!this.deps.supportsFormElicitation() || !question.questions?.length) {
+      this.cancelQuestion(
+        callId,
+        "Ling needs your input, but this chat cannot render the question form, so it was cancelled. Answer in the chat instead.",
+      );
+      return;
+    }
+    try {
+      const response = await this.deps.requestElicitation(
+        this.deps.sessionId,
+        buildElicitationForm(question.questions),
+      );
+      if (!response || response.action !== "accept") {
+        this.cancelQuestion(callId, null);
+        return;
       }
-      this.answeredQuestions.add(callId);
-      void client
-        .call("question.answer", { callId, cancelled: true }, 10_000)
-        .catch(() => undefined);
+      const answers = answersFromElicitation(
+        question.questions,
+        (response.content as Record<string, unknown> | undefined) ?? {},
+      );
+      await client.call(
+        "question.answer",
+        { callId, answers },
+        20_000,
+      );
+    } catch (cause) {
+      this.deps.log(
+        `question failed: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      );
+      this.cancelQuestion(callId, null);
+    } finally {
+      this.answeredQuestions.delete(callId);
+    }
+  }
+
+  private cancelQuestion(callId: string, notice: string | null): void {
+    const client = this.client;
+    if (!client) {
+      return;
+    }
+    void client
+      .call("question.answer", { callId, cancelled: true }, 10_000)
+      .catch(() => undefined);
+    if (notice) {
       this.emitUpdate({
         sessionUpdate: "agent_message_chunk",
-        content: {
-          type: "text",
-          text: "Ling asked an interactive question; Orca cannot answer it yet, so it was cancelled.",
-        },
+        content: { type: "text", text: notice },
       });
     }
   }

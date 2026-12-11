@@ -79,16 +79,24 @@ interface Harness {
   bridge: AcpSessionBridge;
   updates: JsonObject[];
   permissions: JsonObject[];
+  elicitations: JsonObject[];
+}
+
+interface HarnessOptions {
+  supportElicitation?: boolean;
+  elicitationResponse?: unknown;
 }
 
 function harness(
   respond: (options: JsonObject[]) => JsonObject | null = () => ({
     outcome: { outcome: "selected", optionId: "allow_once" },
   }),
+  harnessOptions: HarnessOptions = {},
 ): Harness {
   const fake = new FakeSidecar();
   const updates: JsonObject[] = [];
   const permissions: JsonObject[] = [];
+  const elicitations: JsonObject[] = [];
   const bridge = new AcpSessionBridge({
     sessionId: "session-1",
     cwd: "/tmp/ling-acp-test",
@@ -107,10 +115,45 @@ function harness(
       });
       return respond(permissionOptions as unknown as JsonObject[]);
     },
+    supportsFormElicitation: () => harnessOptions.supportElicitation === true,
+    requestElicitation: async (_sessionId, form) => {
+      elicitations.push(form as unknown as JsonObject);
+      return (harnessOptions.elicitationResponse ?? {
+        action: "accept",
+        content: {},
+      }) as JsonObject;
+    },
     log: () => undefined,
     createClient: () => fake,
   });
-  return { fake, bridge, updates, permissions };
+  return { fake, bridge, updates, permissions, elicitations };
+}
+
+function questionEvent(callId = "question-1") {
+  return {
+    type: "question.requested",
+    question: {
+      callId,
+      questions: [
+        {
+          id: "q1",
+          question: "要选哪一个？",
+          header: "选择",
+          options: [
+            { label: "A", description: "选项 A" },
+            { label: "B" },
+          ],
+          multiSelect: false,
+        },
+        {
+          id: "q2",
+          question: "还要哪些？",
+          options: [{ label: "X" }, { label: "Y" }],
+          multiSelect: true,
+        },
+      ],
+    },
+  };
 }
 
 test("prompt starts a run and resolves end_turn when the sidecar goes idle", async () => {
@@ -244,4 +287,84 @@ test("panics when a second prompt starts while one is running", async () => {
   await assert.rejects(() => bridge.prompt("second"), /prompt already in progress/);
   fake.snapshot("idle");
   await pending;
+});
+
+test("cancels ask_user when the client cannot show a question form", async () => {
+  const { fake, bridge, updates } = harness(undefined, {
+    supportElicitation: false,
+  });
+  await bridge.start();
+  const pending = bridge.prompt("ask me");
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("running");
+  fake.emit(questionEvent());
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("idle");
+  await pending;
+  const answer = fake.calls.find((call) => call.method === "question.answer");
+  assert.equal(answer?.params.callId, "question-1");
+  assert.equal(answer?.params.cancelled, true);
+  const notice = updates
+    .filter((update) => update.sessionUpdate === "agent_message_chunk")
+    .map((update) => String((update.content as JsonObject).text));
+  assert.match(notice.join("\n"), /cannot render the question form/);
+});
+
+test("shows an ACP form for ask_user and maps the answer back", async () => {
+  const { fake, bridge, elicitations } = harness(undefined, {
+    supportElicitation: true,
+    elicitationResponse: {
+      action: "accept",
+      content: { q1: "B", q2: ["X", "手写补充"] },
+    },
+  });
+  await bridge.start();
+  const pending = bridge.prompt("ask me");
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("running");
+  fake.emit(questionEvent());
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("idle");
+  await pending;
+  assert.equal(elicitations.length, 1);
+  const form = elicitations[0] as {
+    mode: string;
+    requestedSchema: {
+      properties: Record<string, JsonObject>;
+      required: string[];
+    };
+  };
+  assert.equal(form.mode, "form");
+  assert.deepEqual(form.requestedSchema.required, ["q1", "q2"]);
+  const single = form.requestedSchema.properties.q1 as JsonObject;
+  assert.equal(single.type, "string");
+  const choices = (single.oneOf as Array<{ const: string }>).map((c) => c.const);
+  assert.deepEqual(choices, ["A", "B"]);
+  const multi = form.requestedSchema.properties.q2 as JsonObject;
+  assert.equal(multi.type, "array");
+  assert.deepEqual((multi.items as JsonObject).enum, ["X", "Y"]);
+  const answer = fake.calls.find((call) => call.method === "question.answer");
+  assert.deepEqual(answer?.params.answers, [
+    { id: "q1", selected: ["B"] },
+    { id: "q2", selected: ["X"], custom: "手写补充" },
+  ]);
+});
+
+test("cancels ask_user when the person dismisses the form", async () => {
+  const { fake, bridge } = harness(undefined, {
+    supportElicitation: true,
+    elicitationResponse: { action: "cancel" },
+  });
+  await bridge.start();
+  const pending = bridge.prompt("ask me");
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("running");
+  fake.emit(questionEvent());
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("idle");
+  await pending;
+  const answer = fake.calls.find((call) => call.method === "question.answer");
+  assert.equal(answer?.params.cancelled, true);
 });

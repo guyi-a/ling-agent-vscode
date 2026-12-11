@@ -78,6 +78,8 @@ export const ACP_METHODS = {
   setMode: "session/set_mode",
   update: "session/update",
   requestPermission: "session/request_permission",
+  /** Client method: an ACP form question the person answers in the client UI. */
+  elicitation: "elicitation/create",
 } as const;
 
 /** ACP allows text blocks plus richer blocks; the bridge only consumes text. */
@@ -97,3 +99,34 @@ export function promptText(blocks: unknown): string {
   }
   return parts.join("\n").trim();
 }
+
+export interface ElicitationChoice {
+  const: string;
+  title?: string;
+  description?: string;
+}
+
+export interface ElicitationProperty {
+  type: "string" | "boolean" | "array" | "number" | "integer";
+  title?: string;
+  description?: string;
+  enum?: string[];
+  oneOf?: ElicitationChoice[];
+  items?: { enum?: string[]; anyOf?: ElicitationChoice[] };
+  default?: unknown;
+  minLength?: number;
+}
+
+/** The ACP form request an agent sends so the client shows its question card. */
+export interface ElicitationFormRequest {
+  mode: "form";
+  message: string;
+  requestedSchema: {
+    properties: Record<string, ElicitationProperty>;
+    required?: string[];
+  };
+}
+
+export type ElicitationResponse =
+  | { action: "accept"; content: Record<string, unknown> }
+  | { action: "cancel" };
