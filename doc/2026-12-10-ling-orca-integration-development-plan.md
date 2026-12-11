@@ -200,3 +200,26 @@
 5. **ACP 增强（延后）**：`loadSession`/`resume`、模型列表、`elicitation` 问答表单。
 6. **上游同步**：`orca-src` 为 shallow clone，跟进 1.4.304+ 前需 `git fetch --unshallow`。
 7. codex 的方案评审（已发出、进行中）按用户要求不再等待；若其结论有新增风险点，另开一轮处理。
+
+---
+
+## 附：ask_user 适配进展（2026-12-10 晚，暂停点）
+
+**现象**：Orca 原生 Chat 里 Ling 调 `ask_user` 时没有出现提问卡片，用户无法回答，整轮永久“处理中”。
+
+**根因（两层）**
+1. Orca 对通用 ACP agent 没有提问 UI：原生问题卡片只走标准 ACP form elicitation（`elicitation/create`），且要求 agent 在 initialize 时由 **dialect** 广告 `clientCapabilities.elicitation.form`、并由 dialect 的 `request()` 解析；我们的 `GENERIC_ACP_DIALECT` 两者都没有。
+2. Ling 的 `ling acp` 兜底监听错了目标：只读 `session.snapshot.pendingQuestions`，而探针实测等待期间该字段恒为 0，真正事件是 `question.requested` 被 `handleEvent` 丢弃 → 自动取消从未触发 → sidecar 一直等回答 → `session/prompt` 不返回。
+
+**已完成（已提交）**
+- Ling（`ed82729`）：监听 `question.requested`；客户端有能力时发 `elicitation/create` 表单并把 `{action:'accept', content}` 映射回 `question.answer`（选项 label 直选、非 label 文本记为 `custom`）；无能力/取消时立即 `question.answer{cancelled:true}` 并发提示，保证永不阻塞。单测 **65/65**。
+- Orca（`a56f409f`）：新增 `src/main/acp/acp-dialects/ling-dialect.ts`（`clientCapabilities.elicitation.form` + `request → acpFormElicitationPresentation`），`LING_LAUNCH_SPEC` 切换为该 dialect；`typecheck:tsc:node` 绿，`src/main/ling` vitest 6/6。
+- 契约要点：卡片上限 4 题（= Ling 上限）；单选用 `oneOf`、多选用 `array+items.enum`、自由文本用无 enum 的 `string`；回复 `{action:'cancel'}` 对应取消。
+
+**未完成（下次接手从这里开始）**
+1. **dev 实例端到端未验证通过**：重启 dev 后实测那次 chat 里 `ask_user` 仍被取消（assistant 回复“你未作答（已取消）”）。两种可能：Orca initialize 未带 elicitation 能力，或 `elicitation/create` 未被 dialect 路由（更新后的 main 是否真的生效）。
+2. 已准备好的定位工具：`ling` 流量代理在 `.tmp/bin/ling`（把 stdin/stdout 写 `LING_PROXY_LOG`，默认 `.tmp/ling-acp-traffic.log`）。下次以 `PATH=<repo>/.tmp/bin:$PATH` 重启 `pnpm dev`，再看 ACP 帧即可确认是「能力没广告」还是「请求被 -32601 拒绝」。
+3. **提示词/环境适配（P2）未做**：Ling 的 system prompt 仍是 VS Code 口吻；用户已确认走 **Ling 侧按 surface 注入**（`ling acp` 给 sidecar 环境标记，`ling_agent/prompt.py` 追加 Orca 环境块，并调整 `ling-self` 技能里 VS Code/Windows-only 的表述）。
+4. 交互式审批点选与 Esc 取消的人工验收仍未补。
+
+**现场状态**：dev 实例已退出；无后台任务；两仓库改动均已提交（`feat/orca-integration` / `feat/ling-tui-agent`）。
