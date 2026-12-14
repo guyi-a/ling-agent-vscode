@@ -54,8 +54,14 @@
 
 依赖 1.6。先验证基线 A 可重放，再引入新版本 B。
 
-- [ ] 2.1 核对只读上游和浅克隆历史，验证基线和目标对象可解析。
-- [ ] 2.2 整理三组补丁及依赖次序，验证同一基线重放后的源码一致。依赖 2.1。
+- [x] 2.1 核对只读上游和浅克隆历史，验证基线和目标对象可解析。
+
+**完成结果：** 本地上游基点及 A 的全部补丁可解析，未拉取、推送或切换上游分支。B 的 Release 核实留待 2.5。
+
+- [x] 2.2 整理三组补丁及依赖次序，验证同一基线重放后的源码一致。依赖 2.1。
+
+**完成结果：** 两次重放均逐提交匹配 `f84173e0` 所在补丁链，原始 A 可复现。整链质量检查仅在追加 `9bf3145b` 后通过；该修正保留在验证分支，未合入发行分支。独立构建发行组待阶段 3 补齐。
+
 - [ ] 2.3 实现候选清单和摘要校验，覆盖缺项与 tag 改指。依赖 2.2。
 - [ ] 2.4 实现 `ling:check-upstream`、`ling:sync`、`ling:verify`，验证失败保留现场且当前工作树不变。依赖 2.3。
 - [ ] 2.5 在独立候选目录同步已核实的最新正式版，复核上游差异和全部隔离测试。依赖 2.4。
@@ -95,6 +101,25 @@
 阶段 6 的定时检查、构建通知、自动更新与团队发行另立需求，首期不部署。
 
 ## 执行记录
+
+### 2.1 · A 的对象与来源
+
+- `git remote -v` 指向 `https://github.com/stablyai/orca.git`，仅按只读约定使用；`git rev-parse --is-shallow-repository main origin/main` 为 `true`，两引用均为 `c0ad98d771f20c46951bd5775d4739440255a20b`。`git log -4 --format='%H %T %P' ling/distribution` 确认父链连续，目标 `f84173e0e142535e290bd13c0fa89d8061a04ac4`。不需要 `--unshallow`。
+
+### 2.2 · 同基线重放及整链检查
+
+从 `c0ad98d7` 创建独立工作树，按表中顺序 `git cherry-pick`。两个验证分支 `verify/orca-ling-baseline-A`、`verify/orca-ling-baseline-A2` 均无冲突。前者已移除工作树，后者保留在 `/Users/guyi/orca-ling-replay-A2`。
+
+| 补丁 | 原提交 | 第一次 | 第二次 | 三者相同的 tree |
+|---|---|---|---|---|
+| 接入：终端和 ACP | `669ed613` | `c3f883fd` | `6c112801` | `416b0226fccf44de72ca34609ce37fe2aad6060d` |
+| 接入：问答 | `a56f409f` | `5dce826e` | `891cabd7` | `c827d6b8107413c66c3602fb0431abd84c89831b` |
+| 隔离及初始发行配置 | `f84173e0` | `669d7b16` | `1c2faf23` | `1ba1521dc1016fb3d3e79bb2d46a5e6dc0103e4e` |
+
+- `git range-diff c0ad98d7..f84173e0 c0ad98d7..<重放提交>` 均为三项 `=`，`git diff --exit-code f84173e0 <重放提交> --` 均退出 0。第一次从 `c3f883fd` 检查的 59/59 不覆盖第一枚接入补丁，不能作为整链通过依据。
+- 从官方基点检查发现 Ling 文档行格式、TUI 配置行数、Bot 指令声明测试遗漏。第二次重放后在验证分支单独追加 `9bf3145bd8a9271edb3b9ace51fe9a34cd0ee424`，仅改上述三处。`git apply --check --index` 在发行工作树通过；`git merge-tree --write-tree --merge-base=1c2faf23 f84173e0 9bf3145b` 与修正后的 tree 均为 `effc1913b28893e4a4da3b5f4f422d6a95be396d`。
+- A2 使用 `pnpm install --offline --frozen-lockfile --ignore-scripts --config.enable-global-virtual-store=false --config.package-import-method=copy`，仅在独立 `node_modules/bun` 执行 `node install.js`。不能用符号链接共享 `node_modules`；首次未禁用生命周期脚本时 Electron 下载超时。此验收不含打包或桌面启动。
+- A2 追加修正后 `HUSKY=0 PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_ENABLE_GLOBAL_VIRTUAL_STORE=false PNPM_CONFIG_IGNORE_SCRIPTS=true ORCA_BACKGROUND_LAUNCH=1 pnpm check:changed --base=c0ad98d771f20c46951bd5775d4739440255a20b --max-workers=2` 覆盖 82 个文件，59/59 通过（120.9 秒）。测试生成的 Windows 路径 `installation_id` 未纳入提交。未同步正式版 B。
 
 ### 1.5 · 更新模拟
 

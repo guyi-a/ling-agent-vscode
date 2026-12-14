@@ -59,6 +59,8 @@ Ling 的 `ling-cli/src/tui/App.tsx:1499` 会写回配置。定制入口使用私
 
 保留 Orca `main` 与 `feat/ling-tui-agent`。确认后从 `a56f409f` 建 `ling/distribution` 独立工作树，所有改动只在新工作树进行。官方 `stablyai/orca` 仅取源码，不推送。按接入、隔离、发行顺序维护补丁清单，前两枚接入提交为 `669ed613`、`a56f409f`。脚本从已验证的控制工作树运行，不依赖上游 tag 自带定制脚本。
 
+**阶段 2 的源码基线 A**：固定 `c0ad98d7`，依次重放接入组 `669ed613`、`a56f409f` 和隔离组 `f84173e0`（含早期打包配置）。独立构建发行组暂为空，阶段 3 补齐后重新验证。每步对比原提交与重放提交的 Git tree，最终再做 `git range-diff` 与 `git diff --exit-code`。源码等价不代表质量检查通过；整链检查必须以本次回放的上游起点作 `--base`，不得用中途提交的结果替代。任何附加修正单独记录其适用范围及新 tree，不改写基线。
+
 | 拟新增 pnpm 命令 | 输入、结果与限制 |
 |---|---|
 | `ling:check-upstream` | 只读查询最新非草稿、非预发布的 `vX.Y.Z` Release，输出 tag 与解析后的 commit。网络、身份或版本不确定即失败，不根据 main 的 `package.json` 猜测 |
