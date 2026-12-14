@@ -20,18 +20,35 @@
 
 **完成结果：** 两份文档已建立并交叉核验。阶段 0 完成，阶段 1 未开始；等待用户确认隔离方案。
 
-**检查点：** 阶段 0 结束后暂停，等待用户确认隔离设计。
+**检查点：** 用户已确认进入阶段 1，未授权启动或安装应用。
 
 ## 阶段 1：身份与运行环境（D1 至 D3）
 
 依赖 0.4 和用户确认。使用独立工作树，先做源码及模拟测试，不运行桌面应用。
 
-- [ ] 1.1 从已验证 Orca 基线建 `ling/distribution` 工作树；统一发行配置，验证所有入口缺少身份时拒绝运行。
-- [ ] 1.2 提前隔离 profile、缓存、凭证及 Ling 状态；验证外部路径、软链、共享配置及历史库反例（R03、R06、R08、R10）。依赖 1.1。
-- [ ] 1.3 隔离 CLI、RPC、PTY、socket 与 daemon；模拟跨实例和长路径，检查清理目标（R04、R05）。依赖 1.2。
-- [ ] 1.4 阻断全局安装、系统注册、Hooks、MCP 及共享目录写入，验证模拟宿主哨兵未变（R01、R02、R07）。依赖 1.3。
-- [ ] 1.5 禁用更新及退出安装，覆盖菜单、自动、远端和插件路径（R09）。依赖 1.1。
-- [ ] 1.6 汇总 R01 至 R10 负例及启动前检查，任一失败即停止。依赖 1.2 至 1.5。
+- [x] 1.1 从已验证 Orca 基线建 `ling/distribution` 工作树；统一发行配置，验证所有入口缺少身份时拒绝运行。
+
+**完成结果：** 新工作树使用专属身份，主入口在共享代码前检查包，CLI 校验包，后台与 daemon 校验数据根标记。缺失身份与伪装包测试通过。真实应用包尚未构建。
+
+- [x] 1.2 提前隔离 profile、缓存、凭证及 Ling 状态；验证外部路径、软链、共享配置及历史库反例（R03、R06、R08、R10）。依赖 1.1。
+
+**完成结果：** 入口限定私有 HOME、配置目录和状态库，定制版只用独立模型配置。拒绝非空无标记目录及链接到外部的历史库，TUI 和 ACP 指定独立存储。实际运行留待 4.3。
+
+- [x] 1.3 隔离 CLI、RPC、PTY、socket 与 daemon；模拟跨实例和长路径，检查清理目标（R04、R05）。依赖 1.2。
+
+**完成结果：** 包内 CLI 不接力给宿主；校验 RPC 与终端端点，隔离 launchd 标签和超长 socket，定制清理路径不回退到 PID 强杀。模拟跨根、中文长路径和 PID 不一致用例通过。
+
+- [x] 1.4 阻断全局安装、系统注册、Hooks、MCP 及共享目录写入，验证模拟宿主哨兵未变（R01、R02、R07）。依赖 1.3。
+
+**完成结果：** CLI 准备脚本不再安装全局软链，macOS 包不声明协议、文件关联。针对模拟 CLI、Codex、Hooks 与 MCP 的安装及移除检查通过。
+
+- [x] 1.5 禁用更新及退出安装，覆盖菜单、自动、远端和插件路径（R09）。依赖 1.1。
+
+**完成结果：** 定制主进程不加载官方更新服务，不注册退出安装，阻止远端更新请求与插件更新调度。打包配置禁止发布。
+
+- [x] 1.6 汇总 R01 至 R10 负例及启动前检查，任一失败即停止。依赖 1.2 至 1.5。
+
+**完成结果：** R01 至 R10 均有实现或阻断点，独立 ESM 启动入口通过首启与 3 个非法参数模拟。阶段 1 完成；未构建、安装或启动桌面应用，等待阶段 2 上游同步确认。
 
 ## 阶段 2：上游同步（D4）
 
@@ -78,6 +95,33 @@
 阶段 6 的定时检查、构建通知、自动更新与团队发行另立需求，首期不部署。
 
 ## 执行记录
+
+### 1.5 · 更新模拟
+
+- `distribution-isolation.test.ts` 2/2；对已注册退出安装的模拟对象和远端检查、下载、安装逐项验证，读取 builder 配置得到 `publish=null`。菜单及插件入口另作静态核对，不触发真实网络或桌面。
+
+### 1.4 · 系统写入模拟
+
+- `distribution-isolation.test.ts` 的私有临时 HOME 用例通过；`bash -n resources/darwin/bin/orca-ling` 成功。仅读取 builder 配置，确认产品名 `Orca Ling`、ID `local.ling.orca`、协议和文件关联为空。用 esbuild 的内存产物及模拟 Electron 进行无 GUI 预检，拒绝 serve、外部数据目录和卸载 Hooks 三类参数。
+
+### 1.3 · 端点模拟
+
+- 1.2 的测试集增加 `src/main/daemon/launch/ling-daemon-boundary.test.ts`，共 5 文件 13/13；主进程和 CLI 类型检查通过。未连接系统服务或发送信号。
+
+### 1.2 · 临时目录模拟
+
+- `pnpm exec vitest run --config config/vitest.config.ts src/shared/ling src/shared/agent-launch/startup/ling-startup.test.ts src/main/ling --maxWorkers=2` 4 文件 12/12。模拟宿主的数据库内容未变，继承的 CLI、会话和存储覆盖均被清除。
+
+### 1.6 · 阶段检查点（2026-12-14）
+
+- 独立工作树 `/Users/guyi/orca-ling-distribution`，分支 `ling/distribution`，基线 `a56f409fb9ded38ae9e03c71bed5cfbe86224a22`。
+- `HUSKY=0 PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false PNPM_CONFIG_ENABLE_GLOBAL_VIRTUAL_STORE=false PNPM_CONFIG_IGNORE_SCRIPTS=true ORCA_BACKGROUND_LAUNCH=1 pnpm check:changed --base=a56f409f --max-workers=2`：59/59 通过；包括类型检查、格式、oxlint、单元测试及运行时静态 ratchet。定向隔离测试最终 6 文件 15/15。
+- 额外无 GUI ESM 启动模拟：builder 主入口为 `./out/main/ling-bootstrap.mjs`；拒绝 `--serve`、外部 `--user-data-dir`、卸载 Hooks 参数；合法模拟设置私有 userData、HOME、Ling 状态变量，未写正式版路径。
+- 官方 `orca-src` 仍为 `feat/ling-tui-agent`、工作树干净；没有运行 Electron、`pnpm dev`、`build:mac`、全局 CLI 安装、LaunchAgent 操作、协议注册、更新请求或安装操作。测试生成的 Windows 风格临时文件已移出工作树到 `/tmp/orca-ling-generated-test-artifact`。
+
+### 1.1 · 2026-12-14
+
+- `/Users/guyi/orca-ling-distribution` 从 `a56f409f` 创建。`pnpm install --offline --frozen-lockfile --ignore-scripts`、`pnpm run build:packages`（仅 process-host）通过。`pnpm exec vitest run --config config/vitest.config.ts src/shared/ling --maxWorkers=2` 首轮 1/1；TypeScript `--noEmit --composite false` 检查 `config/tsconfig.node.json` 与 `config/tsconfig.cli.json` 通过。均设置 `ORCA_BACKGROUND_LAUNCH=1`，未启动 Electron。
 
 ### 0.1 · 2026-12-14
 
