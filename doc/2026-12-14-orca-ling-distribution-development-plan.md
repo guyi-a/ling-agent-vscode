@@ -62,9 +62,17 @@
 
 **完成结果：** 两次重放均逐提交匹配 `f84173e0` 所在补丁链，原始 A 可复现。整链质量检查仅在追加 `9bf3145b` 后通过；该修正保留在验证分支，未合入发行分支。独立构建发行组待阶段 3 补齐。
 
-- [ ] 2.3 实现候选清单和摘要校验，覆盖缺项与 tag 改指。依赖 2.2。
-- [ ] 2.4 实现 `ling:check-upstream`、`ling:sync`、`ling:verify`，验证失败保留现场且当前工作树不变。依赖 2.3。
-- [ ] 2.5 在独立候选目录同步已核实的最新正式版，复核上游差异和全部隔离测试。依赖 2.4。
+- [x] 2.3 实现候选清单和摘要校验，覆盖缺项与 tag 改指。依赖 2.2。
+
+**完成结果：** 清单按源码、补丁顺序、工具链和 Ling 产物生成，支持校验 tag 对象及其剥离提交。A2 清单复算一致，缺项、改指、摘要及顺序变动均被拒绝。
+
+- [x] 2.4 实现 `ling:check-upstream`、`ling:sync`、`ling:verify`，验证失败保留现场且当前工作树不变。依赖 2.3。
+
+**完成结果：** 三个命令已在控制树实测。A 自动重放、隔离和整链检查通过。错误 tree 被拒，首次 B 冲突停在候选树，留下失败记录。
+
+- [x] 2.5 在独立候选目录同步已核实的最新正式版，复核上游差异和全部隔离测试。依赖 2.4。
+
+**完成结果：** 已将 Ling 移植到官方 `v1.4.310`，新候选逐提交与审阅树一致，隔离、接入及整链检查通过。未打包、安装或启动桌面应用。阶段 2 完成。
 
 ## 阶段 3：独立构建（D4、D5）
 
@@ -101,6 +109,33 @@
 阶段 6 的定时检查、构建通知、自动更新与团队发行另立需求，首期不部署。
 
 ## 执行记录
+
+### 2.5 · 正式版 B（2026-12-14）
+
+- 通过本次进程代理 `http://127.0.0.1:7897` 核对 GitHub `stablyai/orca` 最新正式发布（`2026-12-14T10:06:33Z`，非草稿、非预发布）。`v1.4.310` 附注标签对象 `9b905be0054b2521071182c152b978891b2e9343`，剥离提交 `7c936cc5dd3f0223d0841aba906aa9f738243b04`。仅取该版本浅层对象，未更改全局代理和 `origin/main`。
+- 与 A 的补丁有 29 个重叠文件，人工处理 7 个冲突：Agent 名称复用新版显示表、桌面服务延迟同步、daemon 入口、MCP 配置、启动预检、远端更新、更新服务加载。补上新版 Agent CLI 自动和手动更新拦截；主进程阻塞调用预算从 22 降至 21。上游子进程退出测试的模拟时钟导致真实版本探测超时，改用真实计时，保留 30 秒和子进程退出断言，相关用例复测 6/6。
+- 移植源 `ling/patches/v1.4.310` 的 5 枚提交为 `7b0475fec`、`9df4797a2`、`a10f388af`、`48fef60d5`、`58ae736aa`。再次 `pnpm ling:sync --tag v1.4.310` 生成 `/Users/guyi/orca-ling-candidate-v1.4.310-42102dd684e4`，HEAD `d6e39097be6c19f7952e9f5278b8fcb5cfa61354`，`git diff --exit-code 58ae736aa HEAD --` 退出 0。
+- 源码阶段使用 Node 22.23.5、pnpm 12.18.0；正式构建需按上游要求准备 Node 24。候选目录采用 `pnpm install --frozen-lockfile --ignore-scripts --config.enable-global-virtual-store=false --config.package-import-method=copy`，审查后单独执行本地 Bun 安装脚本与 Electron 依赖解压。Electron 45.6.1 缓存 SHA-256 `dc75a922132e76691ab5fbbbd35c57faf0f584752ceb047cdb1cd207b3711eec` 与 npm 包校验值一致。
+- 控制树 `pnpm check:changed --base=f84173e0 --max-workers=2` 59/59，89.5 秒；清单和发布校验单测 3/3。B 执行 `ling:verify` 通过 16/16 定向测试，以 `7c936cc5` 为基点检查 84 个文件，59/59，116.6 秒。验证前后核对正式 tag 和本地输入，清单摘要 `1ebc498d62da6cca2f1863dc15a6b862a82a2b1391d7fbf2220829972ab0828a`。
+
+复核现有 B（在 `/Users/guyi/orca-ling-distribution` 执行，使用本机已登录的 `gh`；新建候选要单独准备依赖并审阅新 tree）：
+
+```sh
+export LING_GITHUB_PROXY=http://127.0.0.1:7897
+export HUSKY=0 ORCA_BACKGROUND_LAUNCH=1 PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false
+export PNPM_CONFIG_ENABLE_GLOBAL_VIRTUAL_STORE=false PNPM_CONFIG_IGNORE_SCRIPTS=true
+pnpm ling:check-upstream
+pnpm ling:verify --candidate /Users/guyi/orca-ling-candidate-v1.4.310-42102dd684e4 --reviewed-tree 3764955bc4a29d2016a1c39ecd799b27b81b5d6f
+```
+
+### 2.4 · 命令与失败演练
+
+- 代理 `LING_GITHUB_PROXY=http://127.0.0.1:7897`，`pnpm ling:check-upstream` 解析正式发布、附注 tag 和 commit。`pnpm ling:sync --baseline` 创建 `orca-ling-candidate-A-432731fb6200`，tree `effc1913b28893e4a4da3b5f4f422d6a95be396d`。`ling:verify` 拒绝全零审阅值；正确值定向 16/16、上游起点整链 59/59，139.5 秒，清单摘要 `b3caebefa8b6751dcf1669fc898972cf85197481cab696b328ca5f87f18559c2`。
+- 首次 `pnpm ling:sync --tag v1.4.310` 在 `orca-ling-candidate-v1.4.310-9dea41dff015` 的 Agent 名称文件冲突，退出非零，`ling-failure.json` 记录首枚补丁与冲突路径；保留该树用于人工移植，不能用于验收。原 `main`、接入分支和控制分支未被切换。
+
+### 2.3 · 清单
+
+- `config/scripts/ling-distribution/manifest.test.mjs` 2/2；对 `verify/orca-ling-baseline-A2` 运行 `snapshot` 和 `assertManifest`，得到 `9bf3145b`、`effc1913`、Ling CLI 0.1.1。构建号保留为空，阶段 3 填写。
 
 ### 2.1 · A 的对象与来源
 

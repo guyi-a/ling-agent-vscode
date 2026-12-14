@@ -61,7 +61,16 @@ Ling 的 `ling-cli/src/tui/App.tsx:1499` 会写回配置。定制入口使用私
 
 **阶段 2 的源码基线 A**：固定 `c0ad98d7`，依次重放接入组 `669ed613`、`a56f409f` 和隔离组 `f84173e0`（含早期打包配置）。独立构建发行组暂为空，阶段 3 补齐后重新验证。每步对比原提交与重放提交的 Git tree，最终再做 `git range-diff` 与 `git diff --exit-code`。源码等价不代表质量检查通过；整链检查必须以本次回放的上游起点作 `--base`，不得用中途提交的结果替代。任何附加修正单独记录其适用范围及新 tree，不改写基线。
 
-| 拟新增 pnpm 命令 | 输入、结果与限制 |
+### 阶段 2 执行契约
+
+- 从 `ling/distribution` 控制工作树执行。控制工具不打进候选源码；`9bf3145b` 作为接入验收修正排在隔离之后。针对冲突版本，按完整上游 commit 单列经人工审阅的移植提交序列，保留原始接入、隔离和修正的对应关系。禁止默认选择 ours/theirs 或自动沿用其他版本的冲突决议。
+- 通过 `gh api` 验证 `stablyai/orca` 正式 Release，通过 Git 的精确 tag 引用同时核对标签对象和剥离后的提交。已取回的对象按 tag 固定在本地 `refs/ling/` 私有引用，不更新官方分支和 tags。网络命令从 `LING_GITHUB_PROXY` 读取本次代理，不改全局配置；本机值为 `http://127.0.0.1:7897`。
+- `ling:sync --baseline` 用于离线重放 A；`--tag` 用于正式版本。每次创建独立同级目录和分支。清单、摘要和验证凭据位于候选专属 Git 管理目录，不进入源码树。遇冲突保留工作树和失败记录；禁止在失败候选上直接补签通过。
+- `ling:verify --candidate <绝对目录> --reviewed-tree <完整 tree>` 在上游脚本差异人工核对之后执行。校验来源、路径、独立分支、逐提交 tree、锁与构建脚本、工具版本、Ling 代码与本地二进制指纹。测试前后复核，源码或候选清单变动、检查失败均不可复用通过凭据。源码阶段构建号为空；构建阶段另验产物来源。上游已知的 Windows 模拟测试残留仅允许精确路径，不提交。
+- `config/scripts/ling-distribution/series.json` 只记录 Git 对象 ID。保留本地 `ling/patches/baseline-A`、`ling/patches/v1.4.310` 和 `ling/distribution` 三个分支；仅复制脚本或单分支浅克隆不能恢复补丁对象。验收树与人工移植树独立，不从带 `ling-failure.json` 的现场发布。
+- 每个候选的 `git rev-parse --absolute-git-dir` 下，`ling-source.json` 包含清单和 SHA-256，`ling-verification.json` 仅成功时为 `passed`。阶段 3 必须在打包前重算并比对清单、tree 及凭据，不能仅查看旧 `passed`。本地摘要用于检测漂移，不是发布签名。
+
+| pnpm 命令 | 输入、结果与限制 |
 |---|---|
 | `ling:check-upstream` | 只读查询最新非草稿、非预发布的 `vX.Y.Z` Release，输出 tag 与解析后的 commit。网络、身份或版本不确定即失败，不根据 main 的 `package.json` 猜测 |
 | `ling:sync --tag vX.Y.Z` | 校验指定正式发布及 tag 指向，按需补齐浅克隆历史。在同级全新目录和唯一候选分支按清单重放补丁，输出候选清单及冲突路径；已记录 tag 改指、补丁缺失或冲突时停下，保留现场 |
