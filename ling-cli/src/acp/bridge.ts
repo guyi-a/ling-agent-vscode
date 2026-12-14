@@ -37,6 +37,7 @@ export interface SidecarLike {
 }
 
 export interface BridgeDeps {
+  surface: "acp" | "orca";
   sessionId: string;
   cwd: string;
   config: LingConfig;
@@ -51,7 +52,6 @@ export interface BridgeDeps {
   supportsFormElicitation: () => boolean;
   /** Sends an `elicitation/create` request to the client and awaits its answer. */
   requestElicitation: (
-    sessionId: string,
     form: ElicitationFormRequest,
   ) => Promise<JsonObject | null>;
   log: (line: string) => void;
@@ -183,7 +183,10 @@ function elicitationPropertyFor(question: QuestionItem): ElicitationProperty {
 }
 
 /** Ling questions map onto one ACP form; the client draws one card per property. */
-function buildElicitationForm(questions: QuestionItem[]): ElicitationFormRequest {
+function buildElicitationForm(
+  sessionId: string,
+  questions: QuestionItem[],
+): ElicitationFormRequest {
   const properties: Record<string, ElicitationProperty> = {};
   const required: string[] = [];
   for (const question of questions) {
@@ -195,6 +198,7 @@ function buildElicitationForm(questions: QuestionItem[]): ElicitationFormRequest
     required.push(key);
   }
   return {
+    sessionId,
     mode: "form",
     message: "",
     requestedSchema: { properties, required },
@@ -257,7 +261,7 @@ export class AcpSessionBridge {
       ? this.deps.createClient()
       : new SidecarClient({
           launch: resolveSidecar(options),
-          env: buildSidecarEnv(this.deps.config, options),
+          env: buildSidecarEnv(this.deps.config, options, this.deps.surface),
           debugLog: options.debugLog,
           redact: (text) => text,
         });
@@ -521,8 +525,7 @@ export class AcpSessionBridge {
     }
     try {
       const response = await this.deps.requestElicitation(
-        this.deps.sessionId,
-        buildElicitationForm(question.questions),
+        buildElicitationForm(this.deps.sessionId, question.questions),
       );
       if (!response || response.action !== "accept") {
         this.cancelQuestion(callId, null);

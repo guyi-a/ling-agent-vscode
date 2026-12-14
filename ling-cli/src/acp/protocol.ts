@@ -119,6 +119,7 @@ export interface ElicitationProperty {
 
 /** The ACP form request an agent sends so the client shows its question card. */
 export interface ElicitationFormRequest {
+  sessionId: string;
   mode: "form";
   message: string;
   requestedSchema: {

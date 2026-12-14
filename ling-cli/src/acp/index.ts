@@ -14,7 +14,6 @@ import {
   ACP_PROTOCOL_VERSION,
   promptText,
   type AcpToolCall,
-  type ElicitationFormRequest,
   type JsonRpcRequest,
   type JsonRpcResponse,
   type PermissionOption,
@@ -45,6 +44,7 @@ class AcpServer {
   private closed = false;
   /** Whether the client advertised form elicitation in initialize. */
   private clientSupportsFormElicitation = false;
+  private surface: "acp" | "orca" = "acp";
 
   constructor(config: LingConfig, options: CliOptions) {
     this.config = config;
@@ -154,7 +154,9 @@ class AcpServer {
     requestId: string,
   ): Promise<unknown> {
     switch (method) {
-      case ACP_METHODS.initialize:
+      case ACP_METHODS.initialize: {
+        const info = (params as JsonObject | null)?.clientInfo;
+        this.surface = readString(info, "name") === "orca" ? "orca" : "acp";
         this.clientSupportsFormElicitation =
           readElicitationFormCapability(params);
         return {
@@ -173,6 +175,7 @@ class AcpServer {
             version: packageVersion(),
           },
         };
+      }
       case ACP_METHODS.authenticate:
         return {};
       case ACP_METHODS.newSession:
@@ -191,6 +194,7 @@ class AcpServer {
     const sessionId = randomUUID();
     const bridge = new AcpSessionBridge({
       sessionId,
+      surface: this.surface,
       cwd,
       config: this.config,
       options: this.options,
@@ -198,7 +202,7 @@ class AcpServer {
       requestPermission: (targetSessionId, toolCall, permissionOptions) =>
         this.requestPermission(targetSessionId, toolCall, permissionOptions),
       supportsFormElicitation: () => this.clientSupportsFormElicitation,
-      requestElicitation: (_targetSessionId, form) =>
+      requestElicitation: (form) =>
         this.sendClientRequest(ACP_METHODS.elicitation, form),
       log: (line) => process.stderr.write(`ling-acp: ${line}\n`),
     });

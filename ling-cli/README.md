@@ -44,8 +44,11 @@ ling                 # 新建会话
 ling --continue      # 继续该工作区最近一次会话
 ling --prompt "任务"  # 启动后立即把该任务发给 Ling，TUI 保持运行
 ling --check         # 只握手并打印 snapshot，不进入 TUI
+ling acp             # 由 Orca 等 ACP 客户端通过 stdio 启动
 ling --help
 ```
+
+Orca 原生聊天通过 `ling acp` 显示工具、审批和 `ask_user` 卡片。支持表单的客户端可提交选项或自定义回答；未声明表单能力时，Ling 会取消该次提问并提示在聊天中回答。终端直接运行 `ling` 仍使用 TUI。
 
 常用斜杠命令：
 
@@ -134,7 +137,7 @@ npm pack --dry-run      # prepack 会自动再执行上面三步
 npm test
 ```
 
-当前 55 个测试：36 个 Ink/交互测试、7 个参数解析测试、3 个 Markdown 渲染测试、6 个 config 测试、3 个 RPC 测试。CI 在 `.github/workflows/ling-cli.yml` 里跑 `npm ci` + `npm test`。
+测试覆盖 Ink 交互、参数解析、Markdown、配置、RPC 与 ACP 会话桥接。CI 在 `.github/workflows/ling-cli.yml` 里跑 `npm ci` + `npm test`。
 
 真实 sidecar 冒烟（调用模型）：`node scripts/tui-smoke.mjs`，覆盖聊天、审批、`/last` diff、`/history` 选择恢复。
 

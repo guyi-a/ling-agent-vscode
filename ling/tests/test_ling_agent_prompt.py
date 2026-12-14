@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from ling_agent import HarnessConfig, Skill, Workspace, build_system_prompt
 
@@ -32,6 +34,24 @@ def test_prompt_includes_workspace_and_agents_file() -> None:
         assert "## Safety" in prompt.system_prompt
         assert "AGENTS.md" in prompt.sources
         assert not prompt.truncated
+
+
+def test_prompt_matches_launch_surface() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = Workspace(Path(temp))
+        skill = Skill(name="inline-visualization", description="Draw", body="", dir_path=Path(temp))
+        for surface, expected in (
+            ("orca", "Orca native chat"),
+            ("acp", "an ACP client"),
+            ("tui", "Ling terminal UI"),
+            ("unknown", "inside VS Code"),
+        ):
+            with patch.dict(os.environ, LING_SURFACE=surface):
+                prompt = build_system_prompt(workspace, skills=iter([skill]))
+            assert expected in prompt.system_prompt
+            assert ("## Orca native chat" in prompt.system_prompt) == (surface == "orca")
+            assert ("inside VS Code" in prompt.system_prompt) == (surface == "unknown")
+            assert ("inline-visualization" in prompt.system_prompt) == (surface == "unknown")
 
 
 def test_prompt_has_size_limit() -> None:
@@ -104,6 +124,7 @@ def test_prompt_emphasizes_inline_visualization() -> None:
 
 if __name__ == "__main__":
     test_prompt_includes_workspace_and_agents_file()
+    test_prompt_matches_launch_surface()
     test_prompt_has_size_limit()
     test_computer_policy_points_to_skill()
     test_prompt_covers_long_running_failure_recovery()

@@ -245,11 +245,13 @@ function findSkillsRoot(): string | undefined {
 export function buildSidecarEnv(
   config: LingConfig,
   options: CliOptions,
+  surface: "tui" | "acp" | "orca" = "tui",
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of CLEARED_ENV) {
     delete env[name];
   }
+  env.LING_SURFACE = surface;
 
   const apiKey =
     typeof config.apiKey === "string" ? config.apiKey.trim() : "";

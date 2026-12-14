@@ -86,6 +86,19 @@ test("allows starting the TUI without a config or API key", () => {
   }
 });
 
+test("the launch surface overrides any inherited client identity", () => {
+  const previous = process.env.LING_SURFACE;
+  try {
+    process.env.LING_SURFACE = "orca";
+    assert.equal(buildSidecarEnv({}, options()).LING_SURFACE, "tui");
+    assert.equal(buildSidecarEnv({}, options(), "acp").LING_SURFACE, "acp");
+    assert.equal(buildSidecarEnv({}, options(), "orca").LING_SURFACE, "orca");
+  } finally {
+    if (previous === undefined) delete process.env.LING_SURFACE;
+    else process.env.LING_SURFACE = previous;
+  }
+});
+
 test("reads and writes a config record", async () => {
   const root = tempDir();
   const configPath = path.join(root, "Ling", "config.json");

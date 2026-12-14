@@ -2,7 +2,7 @@
 
 > 方案事实源：[`2026-12-10-ling-orca-integration-technical-design.md`](2026-12-10-ling-orca-integration-technical-design.md)。
 > 分支：`ling-agent-vscode` → `feat/orca-integration`；`orca-src` → `feat/ling-tui-agent`（上游 `c0ad98d7`）。
-> 状态：**阶段一、阶段二代码完成**；纯 GUI 的联调验收（A2/A3/A4 的界面部分）待 Electron 环境补齐后执行。
+> 状态：**阶段一、阶段二及问答适配完成**；macOS dev 实例已验证原生卡片、审批和取消，见末尾续接执行记录。
 
 ## 0. 准备
 
@@ -143,7 +143,9 @@
 
 - [x] Ling 侧 ACP 往返（文本、工具卡片、审批批准、文件落盘）
 - [x] A4（界面层）：Orca 原生 Chat 里与 Ling 对话（结构化会话、文本流、工具卡片、写入落盘）
-- [ ] A4 剩余交互：人工点选审批卡片（本机 chat 权限档为 `Auto`，审批被自动放行）、Esc 取消验证
+- [x] A4 剩余交互：审批卡片、Esc 取消（Playwright CDP，见 2.7）。
+
+**完成结果：** 在独立 dev 窗口通过 UI 自动化验证，未进行人工桌面操作。
 
 **完成结果：** A4 主路径通过。证据：
 - `agent launch --agent ling --surface chat --prompt "只回复 CHATOK…"` 返回 `outcome.kind=structured`、`sessionId=d1f0a166-…`、`prompt.delivery=journaled`，说明 Orca 把 Ling 当作原生 Chat Agent 接受了。
@@ -193,11 +195,11 @@
 
 ## 遗留与下一步
 
-1. **交互式审批与取消的人工验收**：本机 chat 权限档为 `Auto`，审批被自动放行；需要在 dev 窗口里把权限切到 `Ask`，人工点一次允许/拒绝、再按 Esc 取消一轮，补 A4 的最后两个交互点。
+1. **交互式审批与取消**：已通过 dev 界面自动化补验，见 2.7。
 2. **Orca 侧 flaky 用例**：`acp-shared-server-relay.test.ts > Finding 3A` 与本改动无关，建议后续单独排查或在该环境跳过。
 3. **npm 发布**：本次不做；发布前需按平台拆 sidecar 包（单个 tarball 会带两份约 24 MB 二进制）。
 4. **Windows 实机**：仅做了类型与单测层保证；`flag-prompt` 在控制字节场景会回落 paste 路径，未实测。
-5. **ACP 增强（延后）**：`loadSession`/`resume`、模型列表、`elicitation` 问答表单。
+5. **ACP 增强（延后）**：`loadSession`/`resume`、模型列表。
 6. **上游同步**：`orca-src` 为 shallow clone，跟进 1.4.304+ 前需 `git fetch --unshallow`。
 7. codex 的方案评审（已发出、进行中）按用户要求不再等待；若其结论有新增风险点，另开一轮处理。
 
@@ -216,10 +218,28 @@
 - Orca（`a56f409f`）：新增 `src/main/acp/acp-dialects/ling-dialect.ts`（`clientCapabilities.elicitation.form` + `request → acpFormElicitationPresentation`），`LING_LAUNCH_SPEC` 切换为该 dialect；`typecheck:tsc:node` 绿，`src/main/ling` vitest 6/6。
 - 契约要点：卡片上限 4 题（= Ling 上限）；单选用 `oneOf`、多选用 `array+items.enum`、自由文本用无 enum 的 `string`；回复 `{action:'cancel'}` 对应取消。
 
-**未完成（下次接手从这里开始）**
-1. **dev 实例端到端未验证通过**：重启 dev 后实测那次 chat 里 `ask_user` 仍被取消（assistant 回复“你未作答（已取消）”）。两种可能：Orca initialize 未带 elicitation 能力，或 `elicitation/create` 未被 dialect 路由（更新后的 main 是否真的生效）。
-2. 已准备好的定位工具：`ling` 流量代理在 `.tmp/bin/ling`（把 stdin/stdout 写 `LING_PROXY_LOG`，默认 `.tmp/ling-acp-traffic.log`）。下次以 `PATH=<repo>/.tmp/bin:$PATH` 重启 `pnpm dev`，再看 ACP 帧即可确认是「能力没广告」还是「请求被 -32601 拒绝」。
-3. **提示词/环境适配（P2）未做**：Ling 的 system prompt 仍是 VS Code 口吻；用户已确认走 **Ling 侧按 surface 注入**（`ling acp` 给 sidecar 环境标记，`ling_agent/prompt.py` 追加 Orca 环境块，并调整 `ling-self` 技能里 VS Code/Windows-only 的表述）。
-4. 交互式审批点选与 Esc 取消的人工验收仍未补。
+## 续接任务（2026-12-14）
 
-**现场状态**：dev 实例已退出；无后台任务；两仓库改动均已提交（`feat/orca-integration` / `feat/ling-tui-agent`）。
+- [x] 2.5 修复问答会话路由并验证原生卡片回答（设计 D11，依赖 2.2）。
+
+**完成结果：** 表单自身携带必填 ACP 会话 ID。Orca dev 原生卡片选中“蓝色”后 Ling 回复“蓝色”，本轮正常结束。
+
+- [x] 2.6a 修复 macOS sidecar 重复安装（设计 D15）。
+
+**完成结果：** 改用同目录临时文件替换 macOS 二进制，两次连续安装后均能握手。
+
+- [x] 2.6 按入口注入环境并同步 ling-self（设计 D14，实机验收依赖 2.6a）。
+
+**完成结果：** Ling 能区分 VS Code、终端、通用 ACP 和 Orca。新会话正确识别 Orca 原生聊天。非扩展入口不再提示使用扩展专有内联渲染器。
+
+- [x] 2.7 在 dev 实例验证 Ask 允许、拒绝及 Esc 取消（A4）。
+
+**完成结果：** 允许后写入成功，拒绝后无文件，Esc 中止输出后同一聊天可再次回答问题。
+
+## 续接执行记录
+
+- 2.6：CLI 构建成功，`npm --prefix ling-cli test` 66/66，`pytest tests/test_ling_agent_prompt.py tests/test_ling_agent_skills.py -q` 20/20。重建 darwin-arm64 sidecar 后，dev 会话 `b449a81d` 在未透露界面的提示下回答“Orca 原生聊天界面”。
+- 2.7：Playwright CDP 操作隐藏的 dev 渲染窗口，切到“请求批准”。`Allow once` 后 `verify-allow-1214.txt` 内容为 `TEST`；`Reject` 后工具返回 `Permission denied`，磁盘确认无 `verify-reject-1214.txt`。要求输出 1 到 1000，按 Esc 后停在 361，随后同一聊天再次点选“杭州”并收到“杭州”。不验证中断前的上下文恢复，Ling 未声明 `loadSession`。
+- 2.6a：旧版原地覆盖后 `vendor` 进程退出 137，构建目录与目标 SHA-256 一致，源文件握手正常。修改后连续两次 `npm --prefix ling-cli run build:sidecar`、`ling --check` 均为 `vendor/darwin-arm64`、`ok=true`、`idle`。
+- 旧版 dev 会话 `09a17561`：`ask_user` 后直接回复“已取消”。`translateAcpRequest` 在调用 dialect 前校验 `sessionId`，而旧版 `AcpServer` 丢弃了这个参数。
+- 2.5：`npm --prefix ling-cli run build` 成功，`TMPDIR=$PWD/.tmp/test-tmp npm --prefix ling-cli test` 65/65。独立 dev profile，Playwright CDP 1400×900，`scratch3` 同一提示新会话 `01af3dbb`：`agent read` 显示 `question.pending=true`；点击“蓝色”后 `pending=false`、`ask_user=completed`、`assistant=蓝色`、`state=done`。本地截图 `.tmp/ask-user-1214.png`。

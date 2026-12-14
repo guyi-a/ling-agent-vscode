@@ -98,6 +98,7 @@ function harness(
   const permissions: JsonObject[] = [];
   const elicitations: JsonObject[] = [];
   const bridge = new AcpSessionBridge({
+    surface: "acp",
     sessionId: "session-1",
     cwd: "/tmp/ling-acp-test",
     config,
@@ -116,7 +117,7 @@ function harness(
       return respond(permissionOptions as unknown as JsonObject[]);
     },
     supportsFormElicitation: () => harnessOptions.supportElicitation === true,
-    requestElicitation: async (_sessionId, form) => {
+    requestElicitation: async (form) => {
       elicitations.push(form as unknown as JsonObject);
       return (harnessOptions.elicitationResponse ?? {
         action: "accept",
@@ -328,6 +329,7 @@ test("shows an ACP form for ask_user and maps the answer back", async () => {
   fake.snapshot("idle");
   await pending;
   assert.equal(elicitations.length, 1);
+  assert.equal(elicitations[0]?.sessionId, bridge.sessionId);
   const form = elicitations[0] as {
     mode: string;
     requestedSchema: {

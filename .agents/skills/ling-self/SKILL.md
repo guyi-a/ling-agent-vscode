@@ -8,25 +8,26 @@ source: ling
 
 ## 定位
 
-Ling is a local agent harness for VS Code. 它处理工具、审批、技能和上下文，让用户留在编辑器里继续工作。
+Ling 是本地运行的编程助手，负责工具、审批、技能和上下文。它可以通过 VS Code 扩展、终端或支持 ACP 的客户端使用。按当前会话的实际入口说明操作方式。
 
 它把“看代码、改代码、运行命令、审查改动”放在一个连续的对话里完成。
 
 ## 组成
 
-Ling 由两部分组成：
+Ling 由客户端和 Python sidecar 组成：
 
 - **VS Code 扩展**：前端，负责聊天界面、编辑器集成、审批 diff、设置和历史。
+- **终端与 ACP**：`ling` 启动终端界面；`ling acp` 连接 Orca 原生聊天等 ACP 客户端。Orca 终端里运行的 `ling` 仍是终端界面。
 - **Python sidecar**：harness 本体，负责 agent 循环、工具执行、检索、记忆、MCP、会话持久化。
 
-两者通过 stdio 上的 JSON-RPC 通信。扩展负责 UI 和 VS Code 集成，sidecar 负责实际的模型调用和工具执行。sidecar 以单文件可执行程序随扩展发布。
+客户端通过 stdio 上的 JSON-RPC 与 sidecar 通信。Orca 原生聊天使用自己的审批卡片和问答表单。不要假设当前能访问编辑器选区、扩展设置或内联渲染器。
 
 ## 工作方式
 
 一次用户消息大致经过：
 
 ```text
-聊天界面 -> 扩展 -> sidecar -> 模型
+聊天界面 -> 客户端 -> sidecar -> 模型
                     -> 工具调用 -> 审批 -> 执行
                     -> 事件流 -> 聊天界面
 ```
@@ -60,7 +61,7 @@ Ling 由两部分组成：
 
 ## 边界
 
-- Marketplace 目前只发布 Windows x64。
+- 扩展和 CLI 支持 Windows x64 与 macOS arm64；本地构建能力不等于已经在 Marketplace 或 npm 发布。
 - 文档读取支持 PDF、DOCX、PPTX，不支持 `.doc`、`.ppt`、`.xlsx` 和 OCR。
 - 后台任务支持 explore 子 agent 和命令任务；命令可由模型在调用时直接以 `background: true` 启动并用 `description` 标注任务，也可把运行中的前台命令手动转后台。不支持后台浏览器/媒体，也不会在 sidecar 重启后恢复执行。
 - 前台命令超时会终止进程树，正在写入的文件可能不完整；工具结果会带实际生效的 timeout，并提示先检查这些文件再重试。
@@ -73,8 +74,8 @@ Ling 由两部分组成：
 
 ## 数据与隐私
 
-- 设置、全局记忆、全局 MCP 配置保存在用户配置目录：Windows 是 `%APPDATA%\Ling\`，其中 MCP 配置在 `%APPDATA%\Ling\mcp.json`。
-- 会话历史、MCP 凭证和缓存保存在用户本地应用数据目录：Windows 是 `%LOCALAPPDATA%\ling-agent\`，包括 `sessions.db`、`mcp-cache.json`、`mcp-auth/`；MCP 凭证用 DPAPI 加密。
+- 全局记忆和 MCP 配置默认在 Windows 的 `%APPDATA%\Ling\` 或 macOS 的 `~/Library/Application Support/Ling/`。CLI 和 ACP 默认读取 Windows 的 `%APPDATA%\Ling\config.json` 或 macOS 的 `~/.config/ling-agent/config.json`（可由 `XDG_CONFIG_HOME` 调整）。
+- 会话历史、MCP 凭证和缓存默认在 Windows 的 `%LOCALAPPDATA%\ling-agent\` 或 macOS 的 `~/Library/Application Support/ling-agent/`，包括 `sessions.db`、`mcp-cache.json`、`mcp-auth/`。Windows 使用 DPAPI，macOS 使用钥匙串保护加密密钥。
 - Computer Use 审计日志保存在 `%LOCALAPPDATA%\ling-agent\computer\audit-YYYY-MM-DD.jsonl`，默认保留 30 天；只记录会话、窗口身份、动作类型、ref、组合键和结果，不记录输入文本或字段值；无修饰符的单字符按键会脱敏。
 - 项目的运行状态放在当前项目的 `.agents` 目录：项目记忆、计划、附件、工具输出、后台命令日志、代码索引、本地审批设置；MCP 配置不在项目里。
 - API key 只保存在本机，不会写进项目文件、历史数据库或日志。

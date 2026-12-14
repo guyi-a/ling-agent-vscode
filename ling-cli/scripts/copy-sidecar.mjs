@@ -44,9 +44,21 @@ if (!fs.existsSync(source)) {
 }
 
 fs.mkdirSync(targetDir, { recursive: true });
-fs.copyFileSync(source, target);
-if (process.platform !== "win32") {
-  fs.chmodSync(target, 0o755);
+if (process.platform === "darwin") {
+  // Replace the inode so macOS does not reuse the previous code signature.
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    fs.copyFileSync(source, temp);
+    fs.chmodSync(temp, 0o755);
+    fs.renameSync(temp, target);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+} else {
+  fs.copyFileSync(source, target);
+  if (process.platform !== "win32") {
+    fs.chmodSync(target, 0o755);
+  }
 }
 const size = fs.statSync(target).size;
 console.log(

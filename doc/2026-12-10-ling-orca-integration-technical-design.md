@@ -1,6 +1,6 @@
 # Ling × Orca 两阶段接入技术方案
 
-> 状态：已实施并完成 dev 实例联调验收（A1–A4 主路径通过；交互式审批/Esc 取消待人工补验）。实施进度、任务勾选与验证证据见
+> 状态：已实施并完成 macOS dev 实例联调验收（A1–A4；原生问答、交互式审批和 Esc 取消通过 Playwright CDP 验证）。实施进度、任务勾选与验证证据见
 > [`2026-12-10-ling-orca-integration-development-plan.md`](2026-12-10-ling-orca-integration-development-plan.md)。
 >
 > 范围：让 Ling 先以终端 Agent 形态接入 Orca 的终端 Pane，再以 ACP Structured Agent 形态接入 Orca 原生 Chat。
@@ -37,11 +37,13 @@
 | D6 | macOS 上用**真实 darwin sidecar 二进制**验收（`vendor/darwin-arm64/ling-sidecar`），不依赖 `LING_SIDECAR_PATH` | Orca 从自己的环境拉进程，env 不可控；`resolveSidecar` 已按 `${platform}-${arch}` 查找（`config.ts:322-337`） |
 | D7 | ACP 服务端用 **TypeScript 在 `ling-cli` 内实现**（`ling acp`），不用 Python 重写 | 复用现成 `SidecarClient`/`ui.event`；sidecar 已暴露完整会话、审批、问答面；Python 侧零改动 |
 | D8 | 每个 ACP session 独占一个 sidecar 进程（懒创建，`Map<sessionId, SidecarClient>`） | ACP 允许一个进程多会话，而 Ling sidecar 一次只持有一个活动会话；Orca 默认也要每 chat 一个 ACP 进程，语义一致 |
-| D9 | ACP v1 只实现 `initialize / session/new / session/prompt / session/cancel / session/update / session/request_permission`，**不广告 `loadSession`，不实现 fs/terminal client 能力** | Orca 的 `clientCapabilities` 明确 `fs=false, terminal=false`（`acp-session-runtime.ts:104-112`），Ling 自己读写文件、自己跑命令，正好吻合 |
+| D9 | ACP v1 实现 `initialize / session/new / session/prompt / session/cancel / session/update / session/request_permission` 和可选 `elicitation/create`，**不广告 `loadSession`，不实现 fs/terminal client 能力** | Ling 自己读写文件、自己跑命令 |
 | D10 | ACP v1 不广告 modes/configOptions/model；权限模式用 `ask/full-access` 两档，`full-access` 通过 argv `--mode auto` 落地 | 避免两套权限真值源（Orca 的权限下拉 vs Ling 的 `session.setMode`）；`--mode auto` 时 Ling 仍对 destructive 命令拦截，符合"Ling 掌握最终执行权" |
-| D11 | 问答（`question.requested`）在 v1 自动 `question.answer {cancelled:true}` 并在聊天里提示；`elicitation/create` 放 2.x | Orca 只在 dialect 打开 elicitation 时才发表单，v1 不做可避免大块 UI 语义工作量 |
+| D11 | `question.requested` 优先走带 `sessionId` 的 ACP 表单，无能力时才自动取消并提示 | `LING_ACP_DIALECT` 声明 `elicitation.form`。Orca 在进入 dialect 前校验会话，不能省略 ID，也不能放宽多会话隔离 |
 | D12 | 文档（设计文档 + 开发计划）只放 Ling 仓库根目录，Orca 仓库只放代码 | `orca-src` 是上游 shallow clone，加文档只会污染 rebase；单一事实源在 Ling 库 |
 | D13 | 不采用 Orca 插件路线 | `agentHarnesses` 被 schema 强制为空数组（`plugin-contribution-points.ts:90-127`），必须改 Orca 源码 |
+| D14 | Ling 在启动 sidecar 时按入口设置 `LING_SURFACE`：`tui`、`acp` 或 `orca`；未设置沿用 VS Code | 仅 ACP `initialize.clientInfo.name` 为 `orca` 时注入 Orca 原生聊天说明。身份与表单能力独立，不根据宿主猜测权限或工具 |
+| D15 | macOS 将 sidecar 复制到同目录临时文件，设置权限后原子替换 `vendor` 目标 | 避免原地覆盖已执行的签名二进制；实测原地覆盖后同一份文件在源目录可运行，在目标目录退出 137 |
 
 ---
 
@@ -175,13 +177,13 @@ ling-cli/src/acp/
 | `session/set_mode` | 若收到，映射到 `session.setMode`（manual/accept-write/auto/plan） | v1 不主动广告 modes，仅兼容 |
 | stdin 关闭 / `shutdown` | 关闭全部 `SidecarClient`，退出码 0 | 进程级清理 |
 
-`question.requested` → v1 立即 `question.answer{callId, cancelled:true}`，同时发一条 `agent_message_chunk` 说明"Ling 需要交互式提问，Orca 暂不支持"。
+`question.requested` → 客户端支持 `elicitation.form` 时发送 `elicitation/create {sessionId, mode:'form', message, requestedSchema}`。使用 `session/new` 返回的 ACP ID，非 sidecar 的 `callId`。单选用 `oneOf`，多选用 `array + items.enum`，自由文本用 `string`。`accept` 内容按题号映射回 `question.answer` 的 `selected` 与 `custom`；取消、请求失败或缺少能力时回复 `{callId, cancelled:true}`，缺少能力时另发文字提示。快照仅作兜底。
 
 ### 3.3 Orca 侧 ACP 接入
 
 | 文件 | 改动 |
 |---|---|
-| `src/main/ling/ling-acp-launch-spec.ts`（新增，照 auggie 46 行最小式） | `agent:'ling'`、`command:'ling'`、`args:({fullAccess}) => fullAccess ? ['acp','--mode','auto'] : ['acp']`、`ignoreAgentCommandSetting: true`、`env:{}`、`dialect: GENERIC_ACP_DIALECT`、`loginCommand: []`、`account: directoryAccountBinding('LING_HOME', home => join(home,'.config','ling-agent'))`、`installDirectories: () => []`、`minimumVersions: ['0.1.1']`（发布后按实际版本抬高）、`modelDiscovery: {kind:'unavailable', reason:'Ling 的模型由本机配置决定，ACP 不暴露模型列表'}`、`transcriptImport: null`、`sessionHistory: {rowAgents: [], rowSessionId: l => l.handle.nativeId, parseResumeArgs: () => null}`、`keepsEverySession: true` |
+| `src/main/ling/ling-acp-launch-spec.ts` | 启动 `ling acp`，full access 追加 `--mode auto`。使用 `LING_ACP_DIALECT`、`directoryAccountBinding('LING_STORAGE_ROOT', lingStateDirectory)`，从 PATH 查找，最低版本 `0.1.1`。模型由 Ling 本机配置决定，不导入或恢复终端会话。 |
 | `src/main/acp/launch/acp-launch-registry.ts` | import + 加入 `ACP_LAUNCH_SPECS` |
 | `src/shared/agent-launch/catalog/acp-chat-command-display.ts` | 加 `ling: { command: 'ling', args: ['acp'] }`（Chat 命令与终端命令不同，配合 `ignoreAgentCommandSetting`） |
 | `src/shared/agent-launch/permissions/agent-chat-permission-support.ts` | `NATIVE_CHAT_AGENTS` 加 `'ling'`；`AGENT_CHAT_PERMISSION_MODES_BY_AGENT.ling = ACP_CHAT_PERMISSION_MODES`（ask/full-access） |
@@ -264,7 +266,7 @@ ling acp ⇒ session/prompt 返回 {stopReason}
 2. Orca 插件路线（D13）。
 3. ACP `loadSession`/`session/resume`、会话历史与 transcript 导入（`sessionHistory` 先 stub）。
 4. ACP 模型列表/effort 选择器（`modelDiscovery: unavailable`）。
-5. ACP 问答表单（`elicitation/create`）与 Orca `skillRoots`/`instructions` 注入。
+5. Orca `skillRoots`/`instructions` 注入。
 6. Windows 实机验收、Linux 支持。
 7. `ling-composer-prompt` marker 与 Windows paste 稳定性加固（视 R4 实测决定）。
 8. Orca 上游 PR。

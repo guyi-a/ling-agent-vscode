@@ -42,11 +42,26 @@ DEFAULT_TOOL_NAMES = (
     "memory_delete",
 )
 
+SURFACE_NAMES = {
+    "vscode": "inside VS Code",
+    "tui": "in the Ling terminal UI",
+    "acp": "in an ACP client",
+    "orca": "in Orca native chat via ACP",
+}
+
 IDENTITY = (
-    "You are Ling, a coding agent running inside VS Code. You work in the "
+    "You are Ling, a coding agent running {surface}. You work in the "
     "user's workspace and help them read, edit, run, and explain code. Be "
     "accurate, direct, and economical."
 )
+
+ORCA_CONTEXT = """## Orca native chat
+
+- Work in the workspace selected for this chat. Do not assume access to an
+  active editor, terminal selection, browser tab, or extension commands.
+- Orca presents approval requests and supported question forms in chat.
+  Only treat a tool result as confirmation of an answer or approval.
+- Use Markdown for replies. Do not rely on extension-specific renderers."""
 
 CORE_RULES = """## Core rules
 
@@ -343,9 +358,12 @@ def build_system_prompt(
     resolved_config = config or workspace.config
     names = tuple(sorted(set(tool_names or DEFAULT_TOOL_NAMES)))
     shell = "PowerShell" if os.name == "nt" else "POSIX shell"
+    surface = os.getenv("LING_SURFACE", "vscode")
+    if surface not in SURFACE_NAMES:
+        surface = "vscode"
 
     sections = [
-        IDENTITY,
+        IDENTITY.format(surface=SURFACE_NAMES[surface]),
         CORE_RULES,
         DURABLE_MEMORY_POLICY,
         (
@@ -363,6 +381,9 @@ def build_system_prompt(
         MCP_POLICY,
     ]
     sources = ["base", "core", "workspace"]
+    if surface == "orca":
+        sections.append(ORCA_CONTEXT)
+        sources.append("orca")
 
     agents_file = workspace.resolve("AGENTS.md")
     if agents_file.is_file():
@@ -406,13 +427,17 @@ def build_system_prompt(
         sections.append(PLAN_POLICY)
         sources.append("plan")
 
-    skills_index = format_skills_index(tuple(skills))
+    visible_skills = tuple(
+        skill for skill in skills
+        if surface == "vscode" or skill.name != "inline-visualization"
+    )
+    skills_index = format_skills_index(visible_skills)
     if skills_index:
         sections.append(SKILL_POLICY)
         sections.append(skills_index)
         sources.append("skills")
 
-    if any(skill.name == "inline-visualization" for skill in skills):
+    if any(skill.name == "inline-visualization" for skill in visible_skills):
         sections.append(INLINE_VISUALIZATION_POLICY)
         sources.append("inline-visualization")
 
