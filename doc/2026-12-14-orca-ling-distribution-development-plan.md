@@ -103,6 +103,9 @@
 依赖 3.5。仅使用隐藏的定制实例和测试数据。
 
 - [ ] 4.1 在临时 HOME 和专属 profile 首启，核验运行时身份与 CDP 目标。
+
+**阻塞：** 验收变体已验证主进程、私有 RPC 和 CDP 监听归属，但 macOS 拒绝 Chromium 子进程重复初始化沙箱，未得到可用渲染页。保留 Chromium 沙箱，不在当前宿主上取消隔离重试。下一步在独立 macOS 测试用户的图形会话或虚拟机中复验未改动的 B 包。
+
 - [ ] 4.2 核验锁、端点、进程树、所有写入目标及宿主哨兵。依赖 4.1。
 - [ ] 4.3 验收 Ling 终端及原生聊天、问答、允许、拒绝、Esc 与中断后新消息。依赖 4.2。
 - [ ] 4.4 仅对定制实例测试退出、异常退出和重新启动，检查资源归属。依赖 4.3。
@@ -123,6 +126,14 @@
 阶段 6 的定时检查、构建通知、自动更新与团队发行另立需求，首期不部署。
 
 ## 执行记录
+
+### 阶段 4 · 2026-12-15
+
+- 4.1 前置：B 归档复验通过。临时 `HOME` 和 `CFFIXED_USER_HOME` 不影响 `os.userInfo().homedir`，未直接启动发行包。按 D5 用独立验收变体，运行证据与发行包证据分开记录。宿主 PID 58556、启动时间 2026-12-14 10:46:55；CLI 软链 inode 3767785、mtime 1796782870。
+- `ling/acceptance/4-b` 追加测试补丁 `260542151`，候选 `v1.4.310-cef850872dcc`，tree `3987cb69f89f8178b51a1791e3bd94f7e0a540ae`；16/16、59/59（126.6 秒）。`1.4.310-P5EGe4` 为仅用于本次测试的包，8 个应用验签与归档复验通过，不能安装。未改发行补丁序列。专用控制树 `/Users/guyi/orca-ling-stage4-control`，临时证据 `/private/tmp/ol.VQ5QdD6I`。
+- 首轮 `sandbox-exec` 拒绝 Chromium 创建 `scoped_dir`，退出 3。第二轮验证进程 69990 持有回环端口 64663 和专属 `o-69990-5cc9.sock`，Playwright 连接成功但没有渲染目标；系统日志 `forbidden-sandbox-reinit`，GPU 不可用触发 SIGTRAP。插件安全列表请求、验收包自身图标写入被阻断。不能据此认定原发行包会崩溃或完全无副作用。
+- `daemon.log` 记录 daemon 70161 在专属 `daemon/daemon-v74.sock` 就绪并空闲退出，临时根留有过期锁和 socket，未清理、未验证重启。未见验收进程残留；模拟宿主 3 个哨兵未变，正式版进程启动时间、PID 和 CLI 软链一致。未在用户正式路径创建 `Orca Ling` 数据根。包内 `orca-ling --version` 返回 `1.4.310-ling.1797312951`。
+- 补充诊断（不替代 4.3）：真实 Ling CLI、darwin-arm64 sidecar 和回环模拟模型。独立 ACP `protocol-toY0P1`：表单 Blue、允许后 `ALLOW.txt` 为 TEST、拒绝后 `DENY.txt` 不存在、取消流式响应返回 cancelled、同会话下一轮 REPLY_NEXT；独立 PTY `protocol-mKY2rF`：REPLY_TUI 后 idle，退出 0。两次使用不同临时工作区和历史库，未验证 Orca 界面上的卡片、Esc 和终端路由。
 
 ### 阶段 3 · 2026-12-15
 
