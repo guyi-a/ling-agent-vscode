@@ -78,11 +78,25 @@
 
 依赖 2.5。构建脚本纳入发行补丁后，重新生成并验证 A、B 候选。
 
-- [ ] 3.1 实现 `ling:build:mac`，锁定对应 Node、pnpm、Electron ABI 和 Ling 产物来源。
-- [ ] 3.2 验证隔离的依赖准备、输出目录及 CLI 生成无全局写入。依赖 3.1。
-- [ ] 3.3 完成本地 ad-hoc 签名，核验主包、嵌套程序及 arm64 架构。依赖 3.2。
-- [ ] 3.4 产出应用、归档、SHA-256 和清单，验证解包后一致。依赖 3.3。
-- [ ] 3.5 复核包身份、文件关联、协议与更新来源，错误样本必须被拒绝。依赖 3.4。
+- [x] 3.1 实现 `ling:build:mac`，锁定对应 Node、pnpm、Electron ABI 和 Ling 产物来源。
+
+**完成结果：** 构建入口对照本地固定引用、源码和验证凭据复算清单。A 实测工具摘要、Electron Node 模式 ABI 和外部 Ling 指纹通过，应用交付另见 3.3 至 3.5。
+
+- [x] 3.2 验证隔离的依赖准备、输出目录及 CLI 生成无全局写入。依赖 3.1。
+
+**完成结果：** 两份候选独立复制桌面和移动依赖，CLI 仅生成在各自的 `out`。核对构建命令、私有 HOME、全局 CLI 软链及模拟安装测试，未发现全局 CLI 被写入。
+
+- [x] 3.3 完成本地 ad-hoc 签名，核验主包、嵌套程序及 arm64 架构。依赖 3.2。
+
+**完成结果：** A、B 各 8 个应用的签名、标识及 arm64 架构通过，外层递归严格验签通过。仅本机 ad-hoc 签名，未公证。
+
+- [x] 3.4 产出应用、归档、SHA-256 和清单，验证解包后一致。依赖 3.3。
+
+**完成结果：** 两个独立输出目录均含应用、ZIP、输入和产物清单、成功凭据。临时解包后重新验签并逐文件比对通过。
+
+- [x] 3.5 复核包身份、文件关联、协议与更新来源，错误样本必须被拒绝。依赖 3.4。
+
+**完成结果：** 两包均使用 `local.ling.orca` 和隔离入口，无注册及更新源声明。错误身份、关联、协议、更新源、凭据及摘要反例被拒绝。未安装或启动桌面应用，阶段 4 待确认。
 
 ## 阶段 4：共存验收（D5）
 
@@ -109,6 +123,20 @@
 阶段 6 的定时检查、构建通知、自动更新与团队发行另立需求，首期不部署。
 
 ## 执行记录
+
+### 阶段 3 · 2026-12-15
+
+- B 最终候选 `v1.4.310-2bd3df66b036`，tree `5bcd0a35642f66ff1abebb2367d28c3fd5b6e924`。`bb7317b35125` 类型检查发现新轻量入口缺少预算，用 B 专属 `b642955e9` 新增 64 KiB 限制。最终 16/16，首次并发验证 `agent-cli-update-timeout` 缺少临时 pids，未改测试，同树单独复验 59/59（86.1 秒）。`1.4.310-jlCbss/Orca-Ling-1.4.310-ling.1797310505-darwin-arm64.zip` SHA-256 `66072a40e0d49b9c8ac29f0ec03283bd98c2bda381e98c27aa5ef1ae53161a05`。
+- 控制树切回私有依赖并准备 Bun 后 `pnpm check:changed --base=c0ced0e25 --max-workers=2 --force` 59/59（120.4 秒），`manifest.test.mjs` 5/5，实包清单替换错误 SHA-256 被拒绝。独立复核命令 `node config/scripts/ling-distribution/mac-artifacts.mjs /Users/guyi/orca-ling-builds/<目录>/artifact-manifest.json`。仅本地构建，未提供可选远程部署模板，未实测远端运行。
+
+- A 最终候选 `A-12af2337fc61`，tree `2aacd5aec268204872f7d944efdda04aed7c64ae`，16/16、59/59（172.2 秒）。Electron 副本仅在构建输出内放开属主写权限，打包用 Node 自带头文件；修复 framework 签名后在同一候选重验输入并从签名步骤继续。`1.4.214-7pc6gZ/Orca-Ling-1.4.214-ling.1797309996-darwin-arm64.zip` SHA-256 `bd58af19ffc48e4e489b7deecd892ae4edc882a57eba8f2dbf30c6b26aed58bc`，8 个应用验签与归档解包比对通过。
+
+- B `6c147ba4709c` 16/16、59/59（170.1 秒）；代理复查 tag 与本地固定引用一致。A `1.4.214-rJdWYi` 在静态 CLI 导入检查发现缺少 socket 元数据入口；B `1.4.310-U7sjsn` 的 profile worker 超限 2075 字节。A 追加 `e8569010a`，B 追加 `179a4947e`，补入口并在 B 切换同版本 xterm ESM；原限制不变，主进程 62 个分组、解包 27、首启 26，终端写入及序列化回读 `ling-test` 通过。全局 `~/.local/bin/orca` 软链 inode 3767785、mtime 1796782870 未变。
+
+- A `A-0045f6447673`：在 `9bf3145b` 后追加 `6567a66a`、`1996437e`，tree `2b1d4ea2904a7343e6ed3574c1f92c6b5883f20c`，16/16、59/59（112.4 秒）。旧构建的 Swift x86_64 链接失败，改用本地 arm64 专用开关。
+- B `v1.4.310-6c147ba4709c`：追加 `5541ad0c`、`65a18022`，tree `7588861be18d5868a3eb243a77b8ef535abb6588`。旧 `be2f2b4f0ada` 的原补丁对应关系过期，不使用其凭据。7897 代理出现限流及 TLS 中断，复验从私有固定引用校验。
+- 桌面、mobile 分别 `pnpm install --offline --frozen-lockfile --ignore-scripts --config.enable-global-virtual-store=false --config.package-import-method=copy`，显式使用已有缓存；独立运行 bun 和 electron 的安装脚本。首次 Electron 下载失败，私有缓存按 GitHub URL 目录键放置已核对的压缩包 `dc75a922132e76691ab5fbbbd35c57faf0f584752ceb047cdb1cd207b3711eec` 后两次命中。控制树曾自动安装失败，后续关闭 pnpm 隐式安装。
+- `pnpm ling:build:mac --candidate <绝对目录> --reviewed-tree <tree>`，Node 24.22.3、pnpm 12.18.0、Electron 45.6.1 arm64 ABI 150；Ling 0.1.1 源 `ebface7b`、sidecar `af37071d2eb1b1b28de72944c4f2d7baa12b497e38eaf0dd32d5c879e4f748f6`，完整输入见构建目录 `inputs.json`。
 
 ### 2.5 · 正式版 B（2026-12-14）
 

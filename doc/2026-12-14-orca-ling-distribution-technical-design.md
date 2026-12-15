@@ -79,6 +79,13 @@ Ling 的 `ling-cli/src/tui/App.tsx:1499` 会写回配置。定制入口使用私
 
 清单记录上游仓库、tag、完整 commit、补丁顺序与重放结果、候选 HEAD、锁文件摘要、工具版本、Ling CLI 版本与源提交、sidecar 摘要、构建号和验证结果。基线 A 使用 `c0ad98d7` 加三组补丁并标记为本地基线，不伪造正式 tag。版本 B 用执行时核实的稳定版。展示版本如 `1.4.309-ling.1`，`CFBundleShortVersionString` 使用数值版本，`CFBundleVersion` 独立递增。不得复用未知来源的旧 sidecar；本地 CLI 路径和版本验证失败则停止。
 
+### 阶段 3 构建契约
+
+- 仅 `check-upstream` 和正式版 `sync` 查询远端。已同步候选的 `verify` 与打包前后从 `refs/ling/releases/<tag>` 独立读取 tag 对象与剥离提交，缺失或与清单不符即拒绝；这不代表最近一次远端查询仍然有效。发行补丁保留于 `ling/patches/mac-local-A` 和 `ling/patches/mac-local`。
+- `ling:build:mac --candidate <绝对目录> --reviewed-tree <完整 tree>` 由控制树调用。发行补丁在 A、B 专用序列之后重放，重新生成清单、复验候选。仅接受本地 macOS arm64、与候选匹配的 Node 24.22.3、pnpm 12.18.0、Electron 45.6.1。重新校验 Release、完整提交、tree、清单摘要、验证凭据和 Ling 指纹。Ling 仍由本机独立 CLI 提供，不把个人配置或 API key 打进应用。
+- 工具、临时 HOME、原生编译缓存、应用和归档位于用户目录下的 `orca-ling-builds`，校验真实路径、所有者和私有权限。每次发行独占新目录，失败不替换已验证的包。仅允许 `--mac --arm64 --dir --publish never`；不调用开发 CLI 安装、系统登录项、证书自动发现、公证或官方发布脚本。
+- 保留上游的静态依赖闭包、包内容和原生检查；不执行应用预热、终端宿主 PTY 和需要运行会话的 CLI 探针，后两者留待阶段 4。允许独立 Electron **Node 模式** ABI 探针，不启动桌面应用。签名后递归校验嵌套包及系统声明，归档在独立目录解包复核。签名仅限本机 ad-hoc，不能替代开发者签名与公证。
+
 ## D5 · 验收、安装与回滚
 
 1. **构建前**：用模拟宿主的配置、旧库、命令和端点作为哨兵；模拟系统注册、进程管理及更新服务。拒绝任何跨根写入、错误实例连接或信号。候选源码先审查依赖生命周期脚本，再允许必要构建步骤；按 Orca 仓库要求执行 `pnpm check:changed`，核对覆盖范围。
