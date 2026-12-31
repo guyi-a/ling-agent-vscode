@@ -66,7 +66,9 @@ import {
   normalizeSettings,
   readSettings,
   settingsPath,
+  validateApiHeaders,
   writeSettings,
+  writeSettingsWithMerge,
   type LingSettings,
   type ProviderSettings,
 } from "./settings/config";
@@ -1800,6 +1802,18 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
       return;
     }
 
+    for (const provider of providers) {
+      const headerError = validateApiHeaders(provider.headers);
+      if (headerError) {
+        this.postToWebview({
+          type: "ling.settings-saved",
+          settings: this.settingsView(),
+          error: `Provider ${provider.name || provider.id}: ${headerError}`,
+        });
+        return;
+      }
+    }
+
     const next = normalizeSettings({
       version: 2,
       activeProviderId:
@@ -1825,8 +1839,11 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     });
 
     try {
-      await writeSettings(next, this.configPath);
-      this.settings = await readSettings(this.configPath);
+      this.settings = await writeSettingsWithMerge(
+        next,
+        this.settings,
+        this.configPath,
+      );
     } catch (error) {
       this.output.appendLine(
         `Unable to save Ling settings: ${formatError(error)}`,
@@ -1893,11 +1910,11 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     try {
-      await writeSettings(
+      this.settings = await writeSettingsWithMerge(
         { ...this.settings, effort },
+        this.settings,
         this.configPath,
       );
-      this.settings = { ...this.settings, effort };
       this.sidecar.setSettings(sidecarSettings(this.settings));
       this.output.appendLine(`Reasoning effort set to ${effort}`);
     } catch (error) {

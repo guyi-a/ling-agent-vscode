@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   mkdtemp,
   readFile,
@@ -9,11 +10,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_SETTINGS,
+  acquireConfigLock,
   migrateApiKey,
   migrateSettingsFiles,
   normalizeSettings,
   readSettings,
+  validateApiHeaders,
   writeSettings,
+  writeSettingsWithMerge,
 } from "../src/settings/config";
 
 async function main(): Promise<void> {
@@ -271,6 +275,13 @@ async function main(): Promise<void> {
     ) as { version: number; providers: unknown[] };
     assert.equal(mergedRaw.version, 2);
     assert.equal(mergedRaw.providers.length, 2);
+    const backupFiles = (await import("node:fs/promises")).readdir(
+      join(dir, "canonical"),
+    );
+    assert.equal(
+      (await backupFiles).some((name) => name.startsWith("config.json.bak-")),
+      true,
+    );
     let legacyArchived = false;
     try {
       await readFile(`${legacyPath}.migrated`, "utf8");
@@ -279,6 +290,279 @@ async function main(): Promise<void> {
       legacyArchived = false;
     }
     assert.equal(legacyArchived, true);
+
+    assert.equal(validateApiHeaders({ "X-Trace": "yes" }), null);
+    assert.match(
+      validateApiHeaders({ Authorization: "Bearer override" }) ?? "",
+      /reserved for adapter authentication/,
+    );
+    assert.match(
+      validateApiHeaders({ "x-api-key": "override" }) ?? "",
+      /reserved for adapter authentication/,
+    );
+    assert.match(
+      validateApiHeaders({ "Bad Header": "value" }) ?? "",
+      /invalid header name/,
+    );
+    assert.match(
+      validateApiHeaders({ "X-Bad": "line1\nline2" }) ?? "",
+      /invalid header value/,
+    );
+    assert.match(
+      validateApiHeaders(
+        Object.fromEntries(
+          Array.from({ length: 33 }, (_, index) => [
+            `X-${index}`,
+            "value",
+          ]),
+        ),
+      ) ?? "",
+      /at most 32 entries/,
+    );
+    assert.match(
+      validateApiHeaders({ "X-Large": "x".repeat(4097) }) ?? "",
+      /value is too long/,
+    );
+
+    const migrationDir = await mkdtemp(
+      join(tmpdir(), "ling-settings-migration-lock-"),
+    );
+    try {
+      const primary = join(migrationDir, "primary.json");
+      const legacy = join(migrationDir, "legacy.json");
+      await writeFile(
+        primary,
+        JSON.stringify({
+          version: 1,
+          apiKey: "sk-deepseek",
+          model: "deepseek-flash",
+          baseUrl: "https://api.deepseek.com/v1",
+          api: "openai-completions",
+        }),
+        "utf8",
+      );
+      await writeFile(
+        legacy,
+        JSON.stringify({
+          version: 1,
+          apiKey: "sk-sub2api",
+          model: "gpt-6.3-astra",
+          baseUrl: "http://192.168.18.80:14000/v1",
+          api: "openai-responses",
+        }),
+        "utf8",
+      );
+      const release = await acquireConfigLock(`${primary}.lock`);
+      const pending = migrateSettingsFiles(primary, [legacy]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await writeFile(
+        primary,
+        JSON.stringify({
+          version: 2,
+          activeProviderId: "deepseek",
+          activeModelId: "deepseek-flash",
+          providers: [
+            {
+              id: "deepseek",
+              name: "DeepSeek",
+              api: "openai-completions",
+              baseUrl: "https://api.deepseek.com/v1",
+              apiKey: "sk-deepseek",
+              models: [{ id: "deepseek-flash" }],
+            },
+            {
+              id: "extra",
+              name: "Extra",
+              api: "openai-completions",
+              baseUrl: "https://extra.example/v1",
+              apiKey: "sk-extra",
+              models: [{ id: "extra-model" }],
+            },
+          ],
+        }),
+        "utf8",
+      );
+      await release();
+      const migrated = await pending;
+      assert.equal(
+        migrated.settings.providers.some(
+          (provider) => provider.id === "extra",
+        ),
+        true,
+      );
+      assert.equal(
+        migrated.settings.providers.some(
+          (provider) =>
+            provider.api === "openai-responses" &&
+            provider.apiKey === "sk-sub2api",
+        ),
+        true,
+      );
+    } finally {
+      await rm(migrationDir, { recursive: true, force: true });
+    }
+
+    const lockDir = await mkdtemp(join(tmpdir(), "ling-settings-lock-"));
+    try {
+      const lockPath = join(lockDir, "config.json.lock");
+      await writeFile(
+        lockPath,
+        JSON.stringify({
+          pid: process.pid,
+          token: "live-owner",
+          createdAt: Date.now() - 120_000,
+        }),
+        "utf8",
+      );
+      await assert.rejects(
+        () => acquireConfigLock(lockPath, 150),
+        /Timed out waiting for the Ling config lock/,
+      );
+      assert.equal(
+        (JSON.parse(await readFile(lockPath, "utf8")) as { token: string })
+          .token,
+        "live-owner",
+      );
+      await rm(lockPath);
+      const dead = spawnSync(process.execPath, ["-e", ""]);
+      assert.ok(dead.pid);
+      await writeFile(
+        lockPath,
+        JSON.stringify({
+          pid: dead.pid,
+          token: "dead-owner",
+          createdAt: Date.now(),
+        }),
+        "utf8",
+      );
+      const release = await acquireConfigLock(lockPath, 1_000);
+      await writeFile(
+        lockPath,
+        JSON.stringify({
+          pid: process.pid,
+          token: "new-owner",
+          createdAt: Date.now(),
+        }),
+        "utf8",
+      );
+      await release();
+      assert.equal(
+        (JSON.parse(await readFile(lockPath, "utf8")) as { token: string })
+          .token,
+        "new-owner",
+      );
+    } finally {
+      await rm(lockDir, { recursive: true, force: true });
+    }
+
+    const invalidHeaderPath = join(dir, "invalid-headers.json");
+    await writeFile(
+      invalidHeaderPath,
+      JSON.stringify({
+        version: 2,
+        activeProviderId: "deepseek",
+        activeModelId: "deepseek-flash",
+        providers: [
+          {
+            id: "deepseek",
+            name: "DeepSeek",
+            api: "openai-completions",
+            baseUrl: "https://api.deepseek.com/v1",
+            apiKey: "sk-test",
+            headers: { Authorization: "Bearer override" },
+            models: [{ id: "deepseek-flash" }],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    await assert.rejects(
+      () => readSettings(invalidHeaderPath),
+      /reserved for adapter authentication/,
+    );
+
+    const mergeDir = await mkdtemp(join(tmpdir(), "ling-settings-merge-"));
+    try {
+      const mergePath = join(mergeDir, "config.json");
+      const base = normalizeSettings({
+        version: 2,
+        activeProviderId: "deepseek",
+        activeModelId: "deepseek-flash",
+        providers: [
+          {
+            id: "deepseek",
+            name: "DeepSeek",
+            api: "openai-completions",
+            baseUrl: "https://api.deepseek.com/v1",
+            apiKey: "sk-deepseek",
+            models: [{ id: "deepseek-flash" }],
+          },
+          {
+            id: "sub2api",
+            name: "Sub2API",
+            api: "openai-responses",
+            baseUrl: "http://192.168.18.80:14000/v1",
+            apiKey: "sk-sub2api",
+            models: [{ id: "gpt-6.3-astra" }],
+          },
+        ],
+      });
+      await writeSettings(base, mergePath);
+      const nextA = normalizeSettings({
+        ...base,
+        providers: base.providers.map((provider) =>
+          provider.id === "deepseek"
+            ? { ...provider, baseUrl: "https://api.deepseek.com/v2" }
+            : provider,
+        ),
+      });
+      const nextB = normalizeSettings({
+        ...base,
+        providers: base.providers.map((provider) =>
+          provider.id === "sub2api"
+            ? { ...provider, name: "Sub2API Updated" }
+            : provider,
+        ),
+      });
+      const [savedA, savedB] = await Promise.all([
+        writeSettingsWithMerge(nextA, base, mergePath),
+        writeSettingsWithMerge(nextB, base, mergePath),
+      ]);
+      assert.equal(savedA.version, 2);
+      assert.equal(savedB.version, 2);
+      const saved = await readSettings(mergePath);
+      assert.equal(
+        saved.providers.find((provider) => provider.id === "deepseek")
+          ?.baseUrl,
+        "https://api.deepseek.com/v2",
+      );
+      assert.equal(
+        saved.providers.find((provider) => provider.id === "sub2api")
+          ?.name,
+        "Sub2API Updated",
+      );
+      const conflict = normalizeSettings({
+        ...base,
+        providers: base.providers.map((provider) =>
+          provider.id === "deepseek"
+            ? { ...provider, baseUrl: "https://conflict.example/v1" }
+            : provider,
+        ),
+      });
+      await assert.rejects(
+        () => writeSettingsWithMerge(conflict, base, mergePath),
+        /changed by another Ling window or CLI/,
+      );
+      const afterConflict = await readSettings(mergePath);
+      assert.equal(
+        afterConflict.providers.find(
+          (provider) => provider.id === "deepseek",
+        )?.baseUrl,
+        "https://api.deepseek.com/v2",
+      );
+    } finally {
+      await rm(mergeDir, { recursive: true, force: true });
+    }
 
     const precedence = migrateApiKey(
       { ...DEFAULT_SETTINGS, apiKey: "" },

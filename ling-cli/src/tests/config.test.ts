@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 
 import {
+  acquireConfigLock,
   buildSidecarEnv,
   findModelSelection,
   loadConfig,
@@ -14,7 +17,9 @@ import {
   requireApiKey,
   resolveModelSelection,
   resolveSidecar,
+  validateApiHeaders,
   writeConfigRecord,
+  writeMergedConfigRecord,
   type CliOptions,
 } from "../config.js";
 import {
@@ -197,6 +202,39 @@ test("sets an explicit storage root and resolves an explicit sidecar", () => {
   }
 });
 
+test("rejects reserved or malformed headers when loading config", () => {
+  const root = tempDir();
+  const configPath = path.join(root, "config.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      version: 2,
+      activeProviderId: "deepseek",
+      activeModelId: "deepseek-flash",
+      providers: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          api: "openai-completions",
+          baseUrl: "https://api.deepseek.com/v1",
+          apiKey: "test-key",
+          headers: { Authorization: "Bearer override" },
+          models: [{ id: "deepseek-flash" }],
+        },
+      ],
+    }),
+    "utf8",
+  );
+  try {
+    assert.throws(
+      () => loadConfig(configPath),
+      /reserved for adapter authentication/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("normalizes v2 providers and resolves active model env", () => {
   const root = tempDir();
   const configPath = path.join(root, "config.json");
@@ -368,4 +406,230 @@ test("TUI config editor updates the active provider and keeps other providers", 
   );
   assert.equal(providers[1].apiKey, "sk-sub2api");
   assert.equal(providers[1].api, "openai-responses");
+});
+
+test("validates provider headers with reserved auth fields and limits", () => {
+  assert.equal(validateApiHeaders({ "X-Trace": " yes " }), null);
+  assert.match(
+    validateApiHeaders({ Authorization: "Bearer override" }) ?? "",
+    /reserved for adapter authentication/,
+  );
+  assert.match(
+    validateApiHeaders({ "x-api-key": "override" }) ?? "",
+    /reserved for adapter authentication/,
+  );
+  assert.match(
+    validateApiHeaders({ "Bad Header": "value" }) ?? "",
+    /invalid header name/,
+  );
+  assert.match(
+    validateApiHeaders({ "X-Bad": "line1\nline2" }) ?? "",
+    /invalid header value/,
+  );
+  const tooMany = Object.fromEntries(
+    Array.from({ length: 33 }, (_, index) => [`X-${index}`, "value"]),
+  );
+  assert.match(
+    validateApiHeaders(tooMany) ?? "",
+    /at most 32 entries/,
+  );
+  assert.match(
+    validateApiHeaders({ "X-Large": "x".repeat(4097) }) ?? "",
+    /value is too long/,
+  );
+});
+
+test("merges concurrent provider edits and rejects same-provider conflicts", async () => {
+  const root = tempDir();
+  const configPath = path.join(root, "config.json");
+  const base = {
+    version: 2,
+    activeProviderId: "deepseek",
+    activeModelId: "deepseek-flash",
+    providers: [
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        api: "openai-completions",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "sk-deepseek",
+        models: [{ id: "deepseek-flash" }],
+      },
+      {
+        id: "sub2api",
+        name: "Sub2API",
+        api: "openai-responses",
+        baseUrl: "http://192.168.18.80:14000/v1",
+        apiKey: "sk-sub2api",
+        models: [{ id: "gpt-6.3-astra" }],
+      },
+    ],
+    effort: "high",
+  };
+  try {
+    await writeConfigRecord(base, configPath);
+    const nextA = structuredClone(base);
+    nextA.providers[0]!.baseUrl = "https://api.deepseek.com/v2";
+    const nextB = structuredClone(base);
+    nextB.providers[1]!.name = "Sub2API Updated";
+
+    const baseFile = path.join(root, "base.json");
+    const nextAFile = path.join(root, "next-a.json");
+    const nextBFile = path.join(root, "next-b.json");
+    fs.writeFileSync(baseFile, JSON.stringify(base), "utf8");
+    fs.writeFileSync(nextAFile, JSON.stringify(nextA), "utf8");
+    fs.writeFileSync(nextBFile, JSON.stringify(nextB), "utf8");
+    const moduleUrl = new URL("../config.js", import.meta.url).href;
+    const script = `
+      import fs from "node:fs";
+      import { writeMergedConfigRecord } from ${JSON.stringify(moduleUrl)};
+      const [baseFile, nextFile, configPath] = process.argv.slice(1);
+      const base = JSON.parse(fs.readFileSync(baseFile, "utf8"));
+      const next = JSON.parse(fs.readFileSync(nextFile, "utf8"));
+      await writeMergedConfigRecord(base, next, configPath);
+    `;
+    const runWriter = promisify(execFile);
+    await Promise.all([
+      runWriter(process.execPath, [
+        "--input-type=module",
+        "-e",
+        script,
+        baseFile,
+        nextAFile,
+        configPath,
+      ]),
+      runWriter(process.execPath, [
+        "--input-type=module",
+        "-e",
+        script,
+        baseFile,
+        nextBFile,
+        configPath,
+      ]),
+    ]);
+    const saved = (await readConfigRecord(configPath)) as {
+      providers: Array<{ id: string; name: string; baseUrl: string }>;
+    };
+    const deepseek = saved.providers.find((p) => p.id === "deepseek");
+    const sub2api = saved.providers.find((p) => p.id === "sub2api");
+    assert.equal(deepseek?.baseUrl, "https://api.deepseek.com/v2");
+    assert.equal(sub2api?.name, "Sub2API Updated");
+
+    const conflict = structuredClone(base);
+    conflict.providers[0]!.baseUrl = "https://conflict.example/v1";
+    await assert.rejects(
+      () => writeMergedConfigRecord(base, conflict, configPath),
+      /changed by another Ling window or CLI/,
+    );
+    const afterConflict = (await readConfigRecord(configPath)) as {
+      providers: Array<{ id: string; baseUrl: string }>;
+    };
+    assert.equal(
+      afterConflict.providers.find((p) => p.id === "deepseek")?.baseUrl,
+      "https://api.deepseek.com/v2",
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("config lock keeps live owners and token-checked release", async () => {
+  const root = tempDir();
+  const lockPath = path.join(root, "config.json.lock");
+  try {
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: "live-owner",
+        createdAt: Date.now() - 120_000,
+      }),
+      "utf8",
+    );
+    await assert.rejects(
+      () => acquireConfigLock(lockPath, 150),
+      /Timed out waiting for the Ling config lock/,
+    );
+    assert.equal(fs.existsSync(lockPath), true);
+
+    fs.unlinkSync(lockPath);
+    const dead = spawnSync(process.execPath, ["-e", ""]);
+    assert.ok(dead.pid);
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: dead.pid,
+        token: "dead-owner",
+        createdAt: Date.now(),
+      }),
+      "utf8",
+    );
+    const release = await acquireConfigLock(lockPath, 1_000);
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: "new-owner",
+        createdAt: Date.now(),
+      }),
+      "utf8",
+    );
+    await release();
+    const current = JSON.parse(
+      fs.readFileSync(lockPath, "utf8"),
+    ) as { token: string };
+    assert.equal(current.token, "new-owner");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("provider merge keeps concurrent edits while global fields use last writer", async () => {
+  const root = tempDir();
+  const configPath = path.join(root, "config.json");
+  const base = {
+    version: 2,
+    activeProviderId: "deepseek",
+    activeModelId: "deepseek-flash",
+    providers: [
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        api: "openai-completions",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "sk-deepseek",
+        models: [{ id: "deepseek-flash" }],
+      },
+      {
+        id: "sub2api",
+        name: "Sub2API",
+        api: "openai-responses",
+        baseUrl: "http://192.168.18.80:14000/v1",
+        apiKey: "sk-sub2api",
+        models: [{ id: "gpt-6.3-astra" }],
+      },
+    ],
+    effort: "high",
+  };
+  try {
+    const concurrent = structuredClone(base);
+    concurrent.providers[0]!.name = "DeepSeek Concurrent";
+    concurrent.effort = "high";
+    await writeConfigRecord(concurrent, configPath);
+    const next = structuredClone(base);
+    next.effort = "low";
+    const merged = await writeMergedConfigRecord(base, next, configPath);
+    assert.equal(merged.effort, "low");
+    const saved = (await readConfigRecord(configPath)) as {
+      effort: string;
+      providers: Array<{ id: string; name: string }>;
+    };
+    assert.equal(saved.effort, "low");
+    assert.equal(
+      saved.providers.find((provider) => provider.id === "deepseek")?.name,
+      "DeepSeek Concurrent",
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

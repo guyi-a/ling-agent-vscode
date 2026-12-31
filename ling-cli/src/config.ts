@@ -1,9 +1,12 @@
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {
   chmod,
   mkdir,
+  open,
   readFile,
   rename,
+  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -293,9 +296,9 @@ export async function readConfigRecord(
   return parsed as Record<string, unknown>;
 }
 
-export async function writeConfigRecord(
+async function writeConfigRecordFile(
   record: Record<string, unknown>,
-  configPath = defaultConfigPath(),
+  configPath: string,
 ): Promise<void> {
   await mkdir(path.dirname(configPath), { recursive: true });
   const data = `${JSON.stringify(record, null, 2)}\n`;
@@ -316,6 +319,226 @@ export async function writeConfigRecord(
   } catch {
     // Windows does not map POSIX modes directly.
   }
+}
+
+export async function writeConfigRecord(
+  record: Record<string, unknown>,
+  configPath = defaultConfigPath(),
+): Promise<void> {
+  await mkdir(path.dirname(configPath), { recursive: true });
+  const release = await acquireConfigLock(`${configPath}.lock`);
+  try {
+    await writeConfigRecordFile(record, configPath);
+  } finally {
+    await release();
+  }
+}
+
+/**
+ * Merge provider edits against a base snapshot while holding the shared config
+ * lock. Concurrent edits to different providers are preserved; concurrent
+ * edits to the same provider are rejected.
+ */
+export async function writeMergedConfigRecord(
+  baseRecord: Record<string, unknown>,
+  nextRecord: Record<string, unknown>,
+  configPath = defaultConfigPath(),
+): Promise<Record<string, unknown>> {
+  const normalizedBase = normalizeConfig(baseRecord);
+  const normalizedNext = normalizeConfig(nextRecord);
+  await mkdir(path.dirname(configPath), { recursive: true });
+  const release = await acquireConfigLock(`${configPath}.lock`);
+  try {
+    const rawCurrent = await readConfigRecord(configPath);
+    const current =
+      Object.keys(rawCurrent).length > 0
+        ? normalizeConfig(rawCurrent)
+        : normalizedBase;
+    const providers = mergeProviderLists(
+      normalizedBase.providers ?? [],
+      current.providers ?? [],
+      normalizedNext.providers ?? [],
+    );
+    const merged = normalizeConfig({
+      ...normalizedNext,
+      providers,
+      activeProviderId: normalizedNext.activeProviderId,
+      activeModelId: normalizedNext.activeModelId,
+    });
+    const record = serializeConfigRecord(merged);
+    await writeConfigRecordFile(record, configPath);
+    return record;
+  } finally {
+    await release();
+  }
+}
+
+const CONFIG_LOCK_TIMEOUT_MS = 5_000;
+const CONFIG_LOCK_MALFORMED_GRACE_MS = 30_000;
+
+/** Acquire an exclusive config lock; live owners are never preempted by age. */
+export async function acquireConfigLock(
+  lockPath: string,
+  timeoutMs = CONFIG_LOCK_TIMEOUT_MS,
+): Promise<() => Promise<void>> {
+  const startedAt = Date.now();
+  while (true) {
+    const token = randomUUID();
+    try {
+      const handle = await open(lockPath, "wx", 0o600);
+      try {
+        await handle.writeFile(
+          JSON.stringify({
+            pid: process.pid,
+            token,
+            createdAt: Date.now(),
+          }),
+          "utf8",
+        );
+      } finally {
+        await handle.close();
+      }
+      let released = false;
+      return async () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        try {
+          const raw = await readFile(lockPath, "utf8");
+          const parsed = JSON.parse(raw) as { token?: unknown };
+          if (parsed.token !== token) {
+            return;
+          }
+        } catch {
+          return;
+        }
+        try {
+          await unlink(lockPath);
+        } catch {
+          // Best-effort cleanup.
+        }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw error;
+      }
+      let stale = false;
+      try {
+        const raw = await readFile(lockPath, "utf8");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          parsed = null;
+        }
+        if (isRecord(parsed) && typeof parsed.pid === "number") {
+          stale = !isProcessAlive(parsed.pid);
+        } else {
+          const info = await stat(lockPath);
+          stale =
+            Date.now() - info.mtimeMs >
+            CONFIG_LOCK_MALFORMED_GRACE_MS;
+        }
+      } catch {
+        continue;
+      }
+      if (stale) {
+        try {
+          await unlink(lockPath);
+        } catch {
+          // Another waiter may have removed it first.
+        }
+        continue;
+      }
+      if (Date.now() - startedAt > timeoutMs) {
+        throw new Error(
+          `Timed out waiting for the Ling config lock (${lockPath}). Try saving again.`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function mergeProviderLists(
+  base: ProviderConfig[],
+  current: ProviderConfig[],
+  next: ProviderConfig[],
+): ProviderConfig[] {
+  const baseById = new Map(base.map((provider) => [provider.id, provider]));
+  const currentById = new Map(
+    current.map((provider) => [provider.id, provider]),
+  );
+  const nextById = new Map(next.map((provider) => [provider.id, provider]));
+  const order: string[] = [];
+  for (const provider of [...current, ...next, ...base]) {
+    if (!order.includes(provider.id)) {
+      order.push(provider.id);
+    }
+  }
+  const merged: ProviderConfig[] = [];
+  for (const id of order) {
+    const baseProvider = baseById.get(id);
+    const currentProvider = currentById.get(id);
+    const nextProvider = nextById.get(id);
+    const baseHash = providerFingerprint(baseProvider);
+    const currentHash = providerFingerprint(currentProvider);
+    const nextHash = providerFingerprint(nextProvider);
+    if (nextHash === baseHash) {
+      if (currentProvider) {
+        merged.push(currentProvider);
+      }
+      continue;
+    }
+    if (currentHash !== baseHash) {
+      throw new Error(
+        `Provider ${id} was changed by another Ling window or CLI. Reload settings and retry.`,
+      );
+    }
+    if (nextProvider) {
+      merged.push(nextProvider);
+    }
+  }
+  return merged;
+}
+
+function providerFingerprint(
+  provider: ProviderConfig | undefined,
+): string | undefined {
+  if (!provider) {
+    return undefined;
+  }
+  return createHash("sha256")
+    .update(canonicalJson(provider))
+    .digest("hex");
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right));
+    return `{${entries
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 export function normalizeConfig(
@@ -980,20 +1203,76 @@ function normalizeBaseUrl(value: unknown, api: ApiProtocol): string {
   return text.replace(/\/+$/, "");
 }
 
+const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const RESERVED_API_HEADERS = new Set([
+  "authorization",
+  "x-api-key",
+  "api-key",
+  "proxy-authorization",
+]);
+
+/** Validate custom provider headers against the shared adapter contract. */
+export function validateApiHeaders(
+  headers: Record<string, string> | undefined,
+): string | null {
+  if (!headers) {
+    return null;
+  }
+  const entries = Object.entries(headers);
+  if (entries.length > 32) {
+    return "headers must contain at most 32 entries";
+  }
+  for (const [rawKey, rawValue] of entries) {
+    if (typeof rawKey !== "string" || typeof rawValue !== "string") {
+      return "header names and values must be strings";
+    }
+    if (/[\u0000-\u001f\u007f]/.test(rawKey)) {
+      return `invalid header name: ${JSON.stringify(rawKey)}`;
+    }
+    if (/[\u0000-\u0008\u000a-\u001f\u007f]/.test(rawValue)) {
+      return `invalid header value for ${rawKey.trim()}`;
+    }
+    const key = rawKey.trim();
+    const value = rawValue.trim();
+    if (!key && !value) {
+      continue;
+    }
+    if (!key || !value) {
+      return "header name and value must not be empty";
+    }
+    if (key.length > 128 || !HEADER_NAME_PATTERN.test(key)) {
+      return `invalid header name: ${JSON.stringify(key)}`;
+    }
+    if (RESERVED_API_HEADERS.has(key.toLowerCase())) {
+      return `header ${JSON.stringify(key)} is reserved for adapter authentication`;
+    }
+    if (value.length > 4096) {
+      return `header ${JSON.stringify(key)} value is too long`;
+    }
+  }
+  return null;
+}
+
 function normalizeHeaders(
   value: unknown,
 ): Record<string, string> | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
+  if (
+    Object.values(value).some((item) => typeof item !== "string")
+  ) {
+    throw new Error("header names and values must be strings");
+  }
+  const error = validateApiHeaders(value as Record<string, string>);
+  if (error) {
+    throw new Error(error);
+  }
   const entries: Array<[string, string]> = [];
   for (const [rawKey, rawValue] of Object.entries(value)) {
     const key = rawKey.trim();
-    if (!key || typeof rawValue !== "string") {
-      continue;
-    }
-    const text = rawValue.trim();
-    if (text) {
+    const text = (rawValue as string).trim();
+    if (key && text) {
       entries.push([key, text]);
     }
   }

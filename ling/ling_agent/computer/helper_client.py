@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..paths import default_state_root
+from ..subprocess_env import safe_subprocess_env
 from .types import COMPUTER_PROTOCOL_VERSION, ComputerError
 
 
@@ -405,9 +406,9 @@ class HelperClient:
         ], root
 
     def _environment(self) -> dict[str, str]:
-        env = dict(os.environ)
-        for key in ("LING_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"):
-            env.pop(key, None)
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["LING_COMPUTER_HELPER"] = "1"
-        return env
+        return safe_subprocess_env(
+            overrides={
+                "PYTHONIOENCODING": "utf-8",
+                "LING_COMPUTER_HELPER": "1",
+            }
+        )

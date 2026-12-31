@@ -212,6 +212,14 @@ class AcpServer {
       supportsFormElicitation: () => this.clientSupportsFormElicitation,
       requestElicitation: (form) =>
         this.sendClientRequest(ACP_METHODS.elicitation, form),
+      configOptionsChanged: (current) =>
+        this.sendNotification(ACP_METHODS.update, {
+          sessionId,
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: sessionConfigOptions(current),
+          },
+        }),
       log: (line) => process.stderr.write(`ling-acp: ${line}\n`),
     });
     await bridge.start();

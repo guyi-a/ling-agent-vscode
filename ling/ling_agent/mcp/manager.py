@@ -23,6 +23,7 @@ from mcp.shared.exceptions import McpError
 
 from ..effects import McpEffect, is_private_web_target
 from ..paths import default_mcp_state_root
+from ..subprocess_env import safe_subprocess_env
 from .auth import (
     McpCredentialError,
     McpTokenStore,
@@ -212,7 +213,7 @@ class _McpConnection:
             params = StdioServerParameters(
                 command=self.server.command or "",
                 args=list(self.server.args),
-                env={**os.environ, **self.server.env},
+                env={**safe_subprocess_env(), **self.server.env},
                 cwd=self.server.cwd,
                 encoding="utf-8",
                 encoding_error_handler="replace",

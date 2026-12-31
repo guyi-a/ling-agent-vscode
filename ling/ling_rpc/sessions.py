@@ -49,6 +49,7 @@ from ling_agent.skill_sync import sync_bundled_skills
 from ling_agent.skills import global_skills_root
 from ling_agent.storage import BackgroundTaskRecord
 from ling_agent.subagents import SubagentRunner
+from ling_agent.web import WebClient
 from ling_agent.workspace import Workspace
 from ling_ai.stream import StreamFunction
 from ling_ai.types import Model, TextContent
@@ -181,6 +182,8 @@ class SessionService:
         self._emit_index_progress = emit_index_progress
         self._configured_model = model
         self._configured_stream = stream_fn
+        self._configured_web_client: WebClient | None = None
+        self._has_explicit_web_client = False
         self._config = config or _config_from_env()
         self._summarize_fn = summarize_fn
         self._embedder = resolve_embedder()
@@ -581,10 +584,6 @@ class SessionService:
     ) -> dict[str, str]:
         if self._closed:
             raise RuntimeError("Session service is closed")
-        if self._task_active():
-            raise RuntimeError(
-                "Cannot switch model while a run is active"
-            )
         if context_window_tokens is not None and (
             isinstance(context_window_tokens, bool)
             or not isinstance(context_window_tokens, int)
@@ -601,22 +600,33 @@ class SessionService:
             api_key=api_key,
             headers=headers,
         )
-        if context_window_tokens is not None:
-            self._config = replace(
-                self._config,
-                compaction=replace(
-                    self._config.compaction,
-                    window_nominal_tokens=context_window_tokens,
-                ),
-            )
-        self._configured_model = resolved
-        self._configured_stream = stream_fn
-        if self._agent is not None:
-            self._agent.set_model(
-                resolved,
-                stream_fn,
-                context_window_tokens=context_window_tokens,
-            )
+        web_client = resolve_web_client(resolved, api_key=api_key)
+        async with self._run_state_lock:
+            if self._closed:
+                raise RuntimeError("Session service is closed")
+            if self._task_active():
+                raise RuntimeError(
+                    "Cannot switch model while a run is active"
+                )
+            if context_window_tokens is not None:
+                self._config = replace(
+                    self._config,
+                    compaction=replace(
+                        self._config.compaction,
+                        window_nominal_tokens=context_window_tokens,
+                    ),
+                )
+            self._configured_model = resolved
+            self._configured_stream = stream_fn
+            self._configured_web_client = web_client
+            self._has_explicit_web_client = True
+            if self._agent is not None:
+                self._agent.set_model(
+                    resolved,
+                    stream_fn,
+                    context_window_tokens=context_window_tokens,
+                    web_client=web_client,
+                )
         return {"provider": resolved.provider, "model": resolved.id}
 
     async def resolve_approval(
@@ -1427,6 +1437,11 @@ class SessionService:
             computer_session=self._computer_view,
         )
         model, stream_fn = self._resolve_model()
+        web_client = (
+            self._configured_web_client
+            if self._has_explicit_web_client
+            else resolve_web_client(model)
+        )
         self._agent = CodingAgent(
             model=model,
             stream_fn=stream_fn,
@@ -1443,7 +1458,7 @@ class SessionService:
             subagent_trace_sink=self._emit_subagent_trace,
             browser_bridge=self._browser_bridge,
             computer_service=self._computer,
-            web_client=resolve_web_client(model),
+            web_client=web_client,
             global_memory_root=default_global_memory_root(),
             background_tasks=self._background_tasks,
         )

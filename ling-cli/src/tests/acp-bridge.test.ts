@@ -120,6 +120,7 @@ interface Harness {
   updates: JsonObject[];
   permissions: JsonObject[];
   elicitations: JsonObject[];
+  configChanges: number[];
 }
 
 interface HarnessOptions {
@@ -138,6 +139,7 @@ function harness(
   const updates: JsonObject[] = [];
   const permissions: JsonObject[] = [];
   const elicitations: JsonObject[] = [];
+  const configChanges: number[] = [];
   const bridge = new AcpSessionBridge({
     surface: "acp",
     sessionId: "session-1",
@@ -165,10 +167,20 @@ function harness(
         content: {},
       }) as JsonObject;
     },
+    configOptionsChanged: () => {
+      configChanges.push(Date.now());
+    },
     log: () => undefined,
     createClient: () => fake,
   });
-  return { fake, bridge, updates, permissions, elicitations };
+  return {
+    fake,
+    bridge,
+    updates,
+    permissions,
+    elicitations,
+    configChanges,
+  };
 }
 
 function questionEvent(callId = "question-1") {
@@ -502,13 +514,19 @@ test("ACP model catalog disambiguates duplicate model labels", () => {
 });
 
 test("setModel switches provider through sidecar session.setModel", async () => {
-  const { fake, bridge } = harness(undefined, {
+  const { fake, bridge, configChanges } = harness(undefined, {
     config: multiConfig,
   });
   await bridge.start();
   assert.equal(bridge.currentModelId, "deepseek/deepseek-flash");
+  assert.equal(bridge.effortLevel, "low");
   await bridge.setModel("sub2api/gpt-6.3-astra");
   assert.equal(bridge.currentModelId, "sub2api/gpt-6.3-astra");
+  assert.equal(bridge.effortLevel, "medium");
+  assert.equal(configChanges.length, 1);
+  await bridge.setModel("deepseek/deepseek-flash");
+  assert.equal(bridge.effortLevel, "high");
+  assert.equal(configChanges.length, 2);
   const call = fake.calls.find(
     (entry) => entry.method === "session.setModel",
   );
@@ -522,6 +540,24 @@ test("setModel switches provider through sidecar session.setModel", async () => 
   assert.equal(call?.params.apiKey, "sk-sub2api");
   assert.deepEqual(call?.params.headers, { "X-Test": "yes" });
   assert.equal(call?.params.contextWindowTokens, 1050000);
+});
+
+test("setModel keeps an explicitly selected effort", async () => {
+  const { fake, bridge, configChanges } = harness(undefined, {
+    config: multiConfig,
+  });
+  await bridge.start();
+  bridge.setEffort("low");
+  await bridge.setModel("sub2api/gpt-6.3-astra");
+  assert.equal(bridge.effortLevel, "low");
+  assert.equal(configChanges.length, 0);
+  const pending = bridge.prompt("hi");
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("running");
+  fake.snapshot("idle");
+  assert.equal(await pending, "end_turn");
+  const start = fake.calls.find((call) => call.method === "session.start");
+  assert.equal(start?.params.reasoning, "low");
 });
 
 test("setModel rejects unknown models without calling the sidecar", async () => {

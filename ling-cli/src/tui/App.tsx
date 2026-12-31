@@ -14,6 +14,7 @@ import {
   defaultConfigPath,
   readConfigRecord,
   writeConfigRecord,
+  writeMergedConfigRecord,
 } from "../config.js";
 import type { SidecarClient } from "../rpc.js";
 import {
@@ -1496,11 +1497,15 @@ export function App({
     };
     const record = buildConfigRecord(configEditor.original, values);
     try {
-      await writeConfigRecord(record, configEditor.path);
+      const saved = await writeMergedConfigRecord(
+        configEditor.original,
+        record,
+        configEditor.path,
+      );
       setConfigEditor({
         ...configEditor,
-        original: record,
-        values,
+        original: saved,
+        values: configValues(saved),
         editing: false,
       });
       setInput("");

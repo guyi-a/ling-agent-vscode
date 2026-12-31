@@ -13,6 +13,7 @@ from ling_rpc.provider import (
     OPENAI_COMPLETIONS,
     OPENAI_RESPONSES,
     resolve_embedder,
+    normalize_api_headers,
     resolve_model,
     resolve_model_spec,
     resolve_web_client,
@@ -32,6 +33,7 @@ _ENV_KEYS = (
     "LING_EMBEDDING_BASE_URL",
     "LING_EMBEDDING_API_KEY",
     "LING_WEB_BASE_URL",
+    "LING_WEB_API_KEY",
     "LING_WEB_TIMEOUT_SECONDS",
 )
 
@@ -317,6 +319,65 @@ def test_web_client_accepts_explicit_key() -> None:
     assert client is not None
     assert client.api_key == "explicit-key"
 
+
+def test_web_client_follows_explicit_provider_contract() -> None:
+    deepseek = Model(
+        id="deepseek-flash",
+        provider="deepseek",
+        api=OPENAI_COMPLETIONS,
+        base_url="https://api.deepseek.com/v1",
+    )
+    other = Model(
+        id="gpt-6.3-astra",
+        provider="sub2api",
+        api=OPENAI_RESPONSES,
+        base_url="http://192.168.18.80:14000/v1",
+    )
+    with _environment(LING_API_KEY="old-env-key"):
+        explicit = resolve_web_client(deepseek, api_key="new-provider-key")
+        assert explicit is not None
+        assert explicit.api_key == "new-provider-key"
+        assert explicit.base_url == "https://api.deepseek.com/v1"
+        assert resolve_web_client(other, api_key="sub-key") is None
+
+    with _environment(
+        LING_API_KEY="old-env-key",
+        LING_WEB_BASE_URL="https://web.example.test/v1",
+        LING_WEB_API_KEY="web-key",
+    ):
+        independent = resolve_web_client(other, api_key="sub-key")
+        assert independent is not None
+        assert independent.api_key == "web-key"
+        assert independent.base_url == "https://web.example.test/v1"
+
+    with _environment(
+        LING_API_KEY="old-env-key",
+        LING_WEB_BASE_URL="https://web.example.test/v1",
+    ):
+        fallback = resolve_web_client(other, api_key="sub-key")
+        assert fallback is not None
+        assert fallback.api_key == "sub-key"
+
+
+def test_api_headers_validation_rejects_reserved_and_unbounded_values() -> None:
+    assert normalize_api_headers({"X-Trace": " yes "}) == {"X-Trace": "yes"}
+    for invalid in (
+        {"Authorization": "Bearer override"},
+        {"authorization": "Bearer override"},
+        {"X-Api-Key": "override"},
+        {"Bad Header": "value"},
+        {"X-Bad\n": "value"},
+        {"X-Bad": "line1\nline2"},
+        {"X-Bad": 123},
+        {f"X-{index}": "value" for index in range(33)},
+        {"X-Large": "x" * 4097},
+    ):
+        try:
+            normalize_api_headers(invalid)
+        except ValueError:
+            continue
+        raise AssertionError(f"invalid headers accepted: {invalid!r}")
+
 if __name__ == "__main__":
     test_default_protocol_is_openai()
     test_anthropic_protocol_defaults()
@@ -334,4 +395,6 @@ if __name__ == "__main__":
     test_invalid_env_headers_raise()
     test_explicit_model_spec_requires_key()
     test_web_client_accepts_explicit_key()
+    test_web_client_follows_explicit_provider_contract()
+    test_api_headers_validation_rejects_reserved_and_unbounded_values()
     print("all tests passed")

@@ -23,6 +23,7 @@ from mcp.shared.auth import (
     OAuthToken,
 )
 
+from ..subprocess_env import safe_subprocess_env
 from .config import McpServerConfig
 
 _CREDENTIAL_HEADER_DPAPI = b"LING-MCP-DPAPI-1\n"
@@ -365,6 +366,7 @@ def _keychain_write(account: str, data: bytes) -> None:
         ],
         input=f"{secret}\n{secret}\n",
         text=True,
+        env=safe_subprocess_env(),
         capture_output=True,
         check=False,
     )
@@ -387,6 +389,7 @@ def _keychain_read(account: str) -> bytes | None:
             _keychain_service(),
             "-w",
         ],
+        env=safe_subprocess_env(),
         capture_output=True,
         check=False,
     )
@@ -424,6 +427,7 @@ def _keychain_delete(account: str) -> None:
             "-s",
             _keychain_service(),
         ],
+        env=safe_subprocess_env(),
         capture_output=True,
         check=False,
     )

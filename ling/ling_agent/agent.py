@@ -912,6 +912,7 @@ class CodingAgent:
         stream_fn: StreamFunction,
         *,
         context_window_tokens: int | None = None,
+        web_client: WebClient | None = None,
     ) -> None:
         if self._closed:
             raise RuntimeError("CodingAgent is closed")
@@ -933,6 +934,7 @@ class CodingAgent:
             )
         self.model = model
         self.stream_fn = stream_fn
+        self.web_client = web_client
         self.subagents.model = model
         self.subagents.stream_fn = stream_fn
         self.subagents.config = self.config

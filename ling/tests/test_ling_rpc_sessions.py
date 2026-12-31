@@ -2893,6 +2893,177 @@ class LingRpcSessionTests(unittest.IsolatedAsyncioTestCase):
                 await service.close()
 
 
+    async def test_session_set_model_concurrent_with_start_keeps_model_consistent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            events: list[dict[str, Any]] = []
+
+            async def emit(event: dict[str, Any]) -> None:
+                events.append(event)
+
+            initial = ScriptedStreams(
+                [_assistant([TextContent("initial")])]
+            )
+            replacement = ScriptedStreams(
+                [_assistant([TextContent("replacement")])]
+            )
+            new_model = Model(
+                id="deepseek-chat",
+                provider="deepseek",
+                api="openai-completions",
+                base_url="https://api.deepseek.com/v1",
+            )
+            service = SessionService(
+                emit,
+                model=MODEL,
+                stream_fn=initial,
+                storage_root=root / "state",
+            )
+            gate = asyncio.Event()
+
+            async def slow_recovery() -> None:
+                await gate.wait()
+
+            service._ensure_recovered = slow_recovery  # type: ignore[method-assign]
+            try:
+                with patch(
+                    "ling_rpc.sessions.resolve_model_spec",
+                    return_value=(new_model, replacement),
+                ):
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "LING_API_KEY": "old-key",
+                            "LING_WEB_BASE_URL": "",
+                            "LING_WEB_API_KEY": "",
+                        },
+                    ):
+                        start_task = asyncio.create_task(
+                            service.start("first", str(workspace))
+                        )
+                        set_task = asyncio.create_task(
+                            service.set_model(
+                                provider="deepseek",
+                                model="deepseek-chat",
+                                api="openai-completions",
+                                base_url="https://api.deepseek.com/v1",
+                                api_key="new-key",
+                            )
+                        )
+                        await asyncio.sleep(0)
+                        gate.set()
+                        results = await asyncio.gather(
+                            start_task,
+                            set_task,
+                            return_exceptions=True,
+                        )
+                self.assertFalse(
+                    any(isinstance(item, Exception) for item in results),
+                    results,
+                )
+                await asyncio.wait_for(
+                    service.wait_for_idle(), timeout=5
+                )
+                self.assertEqual(len(initial.contexts), 0)
+                self.assertEqual(len(replacement.contexts), 1)
+                agent = service._agent
+                assert agent is not None
+                self.assertEqual(agent.model, new_model)
+                self.assertIsNotNone(agent.web_client)
+                assert agent.web_client is not None
+                self.assertEqual(agent.web_client.api_key, "new-key")
+                self.assertTrue(
+                    any(
+                        event.get("type") == "message.delta"
+                        and event.get("delta") == "replacement"
+                        for event in events
+                    )
+                )
+            finally:
+                await service.close()
+
+    async def test_session_set_model_rebuilds_web_client_for_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            events: list[dict[str, Any]] = []
+
+            async def emit(event: dict[str, Any]) -> None:
+                events.append(event)
+
+            streams = ScriptedStreams(
+                [_assistant([TextContent("ok")])]
+            )
+            deepseek = Model(
+                id="deepseek-flash",
+                provider="deepseek",
+                api="openai-completions",
+                base_url="https://api.deepseek.com/v1",
+            )
+            sub2api = Model(
+                id="gpt-6.3-astra",
+                provider="sub2api",
+                api="openai-responses",
+                base_url="http://192.168.18.80:14000/v1",
+            )
+            service = SessionService(
+                emit,
+                model=MODEL,
+                stream_fn=ScriptedStreams([]),
+                storage_root=root / "state",
+            )
+            try:
+                with patch.dict(
+                    os.environ,
+                    {
+                        "LING_API_KEY": "old-key",
+                        "LING_WEB_BASE_URL": "",
+                        "LING_WEB_API_KEY": "",
+                    },
+                ):
+                    with patch(
+                        "ling_rpc.sessions.resolve_model_spec",
+                        return_value=(deepseek, streams),
+                    ):
+                        await service.set_model(
+                            provider="deepseek",
+                            model="deepseek-flash",
+                            api="openai-completions",
+                            base_url="https://api.deepseek.com/v1",
+                            api_key="sk-deepseek",
+                        )
+                    await service.start("first", str(workspace))
+                    await asyncio.wait_for(
+                        service.wait_for_idle(), timeout=5
+                    )
+                    agent = service._agent
+                    assert agent is not None
+                    self.assertIsNotNone(agent.web_client)
+                    assert agent.web_client is not None
+                    self.assertEqual(
+                        agent.web_client.api_key, "sk-deepseek"
+                    )
+
+                    with patch(
+                        "ling_rpc.sessions.resolve_model_spec",
+                        return_value=(sub2api, ScriptedStreams([])),
+                    ):
+                        await service.set_model(
+                            provider="sub2api",
+                            model="gpt-6.3-astra",
+                            api="openai-responses",
+                            base_url="http://192.168.18.80:14000/v1",
+                            api_key="sk-sub2api",
+                        )
+                    self.assertIsNone(agent.web_client)
+                    self.assertEqual(agent.model, sub2api)
+            finally:
+                await service.close()
+
+
 def rpc_messages(stream: io.StringIO) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     for line in stream.getvalue().splitlines():

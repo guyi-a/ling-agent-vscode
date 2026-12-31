@@ -16,6 +16,8 @@ from typing import IO, Literal
 
 from ling_core import ToolExecution
 
+from .subprocess_env import safe_subprocess_env
+
 ForegroundReason = Literal["exit", "timeout", "cancelled", "detached"]
 
 
@@ -284,6 +286,7 @@ async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
                 str(process.pid),
                 "/T",
                 "/F",
+                env=safe_subprocess_env(),
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -489,7 +492,7 @@ async def start_command_process(
         process = await asyncio.create_subprocess_exec(
             *args,
             cwd=cwd,
-            env=os.environ.copy(),
+            env=safe_subprocess_env(),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -501,7 +504,7 @@ async def start_command_process(
             "-c",
             command,
             cwd=cwd,
-            env=os.environ.copy(),
+            env=safe_subprocess_env(),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

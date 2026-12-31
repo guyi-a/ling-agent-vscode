@@ -58,6 +58,8 @@ export interface BridgeDeps {
   requestElicitation: (
     form: ElicitationFormRequest,
   ) => Promise<JsonObject | null>;
+  /** Notifies the server that session config options changed after setModel. */
+  configOptionsChanged?: (bridge: AcpSessionBridge) => void;
   log: (line: string) => void;
   /** Test seam; production spawns the Ling sidecar. */
   createClient?: () => SidecarLike;
@@ -246,6 +248,7 @@ export class AcpSessionBridge {
   private disposed = false;
   private mode: ApprovalMode;
   private effort: Effort;
+  private effortExplicit = false;
   private model: ModelSelection;
   private readonly pendingApprovals = new Set<string>();
   private readonly emittedToolCalls = new Map<string, string>();
@@ -376,6 +379,7 @@ export class AcpSessionBridge {
       throw new Error(`unsupported effort: ${effort}`);
     }
     this.effort = effort;
+    this.effortExplicit = true;
   }
 
   async setModel(modelId: string): Promise<void> {
@@ -403,6 +407,10 @@ export class AcpSessionBridge {
       20_000,
     );
     this.model = selection;
+    if (!this.effortExplicit && selection.effort !== this.effort) {
+      this.effort = selection.effort;
+      this.deps.configOptionsChanged?.(this);
+    }
   }
 
   async dispose(): Promise<void> {

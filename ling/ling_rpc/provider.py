@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -35,6 +36,19 @@ _ANTHROPIC_DEFAULT_MODEL = "deepseek-flash"
 _ANTHROPIC_DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic"
 
 _logged_anthropic = False
+
+MAX_API_HEADERS = 32
+MAX_HEADER_NAME_CHARS = 128
+MAX_HEADER_VALUE_CHARS = 4096
+RESERVED_API_HEADERS = frozenset(
+    {
+        "authorization",
+        "x-api-key",
+        "api-key",
+        "proxy-authorization",
+    }
+)
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
 def resolve_model_spec(
@@ -152,21 +166,54 @@ def _env_headers() -> dict[str, str] | None:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise RuntimeError("LING_API_HEADERS must be valid JSON") from exc
-    return _normalize_headers(parsed)
+    try:
+        return _normalize_headers(parsed)
+    except ValueError as exc:
+        raise RuntimeError(f"LING_API_HEADERS: {exc}") from exc
 
 
-def _normalize_headers(value: object) -> dict[str, str] | None:
-    if not isinstance(value, dict):
+def normalize_api_headers(value: object) -> dict[str, str] | None:
+    """Validate provider headers; authentication headers are adapter-owned."""
+    if value is None:
         return None
+    if not isinstance(value, dict):
+        raise ValueError("headers must be an object of strings")
+    if len(value) > MAX_API_HEADERS:
+        raise ValueError(
+            f"headers must contain at most {MAX_API_HEADERS} entries"
+        )
     headers: dict[str, str] = {}
     for raw_key, raw_value in value.items():
         if not isinstance(raw_key, str) or not isinstance(raw_value, str):
-            continue
+            raise ValueError("header names and values must be strings")
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in raw_key):
+            raise ValueError(f"invalid header name: {raw_key!r}")
+        if any(
+            (ord(char) < 0x20 and char != "\t") or ord(char) == 0x7F
+            for char in raw_value
+        ):
+            raise ValueError(f"invalid header value for {raw_key.strip()!r}")
         key = raw_key.strip()
         text = raw_value.strip()
-        if key and text:
-            headers[key] = text
+        if not key and not text:
+            continue
+        if not key or not text:
+            raise ValueError("header name and value must not be empty")
+        if len(key) > MAX_HEADER_NAME_CHARS or not _HEADER_NAME_RE.fullmatch(key):
+            raise ValueError(f"invalid header name: {key!r}")
+        lowered = key.lower()
+        if lowered in RESERVED_API_HEADERS:
+            raise ValueError(
+                f"header {key!r} is reserved for adapter authentication"
+            )
+        if len(text) > MAX_HEADER_VALUE_CHARS:
+            raise ValueError(f"header {key!r} value is too long")
+        headers[key] = text
     return headers or None
+
+
+def _normalize_headers(value: object) -> dict[str, str] | None:
+    return normalize_api_headers(value)
 
 
 def resolve_embedder() -> OpenAIEmbedder | None:
@@ -206,9 +253,20 @@ def resolve_web_client(
     model: Model,
     api_key: str | None = None,
 ) -> WebClient | None:
-    """Build the DeepSeek web client without affecting other providers."""
+    """Build the web client for the current chat provider contract.
+
+    Without LING_WEB_BASE_URL, the web client follows the current chat
+    provider and only exists for DeepSeek endpoints. An explicitly configured
+    LING_WEB_BASE_URL is an independent web configuration. An explicit
+    LING_WEB_API_KEY takes precedence; otherwise a caller-supplied model key
+    is used, and startup callers may fall back to the chat environment key.
+    """
     protocol = _api_protocol(model)
-    key = (api_key or "").strip() or _chat_api_key(protocol)
+    configured_key = _env_value("LING_WEB_API_KEY", "")
+    if api_key is None:
+        key = configured_key or _chat_api_key(protocol)
+    else:
+        key = configured_key or api_key.strip()
     if not key:
         return None
 
@@ -322,6 +380,8 @@ def _positive_float_env(name: str, default: float) -> float:
 
 
 __all__ = [
+    "RESERVED_API_HEADERS",
+    "normalize_api_headers",
     "resolve_embedder",
     "resolve_model",
     "resolve_model_spec",

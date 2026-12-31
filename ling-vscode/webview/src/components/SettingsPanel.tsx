@@ -74,15 +74,36 @@ function parseHeadersDraft(text: string): {
     return { valid: false };
   }
   const entries: Array<[string, string]> = [];
-  for (const [rawKey, rawValue] of Object.entries(parsed)) {
+  const rawEntries = Object.entries(parsed);
+  if (rawEntries.length > 32) {
+    return { valid: false };
+  }
+  for (const [rawKey, rawValue] of rawEntries) {
     if (
       typeof rawValue !== "string" ||
       !rawKey.trim() ||
-      !rawValue.trim()
+      !rawValue.trim() ||
+      /[\u0000-\u001f\u007f]/.test(rawKey) ||
+      /[\u0000-\u0008\u000a-\u001f\u007f]/.test(rawValue)
     ) {
       return { valid: false };
     }
-    entries.push([rawKey.trim(), rawValue.trim()]);
+    const key = rawKey.trim();
+    const value = rawValue.trim();
+    if (
+      key.length > 128 ||
+      !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(key) ||
+      [
+        "authorization",
+        "x-api-key",
+        "api-key",
+        "proxy-authorization",
+      ].includes(key.toLowerCase()) ||
+      value.length > 4096
+    ) {
+      return { valid: false };
+    }
+    entries.push([key, value]);
   }
   return {
     valid: true,
