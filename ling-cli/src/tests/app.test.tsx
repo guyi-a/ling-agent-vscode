@@ -448,11 +448,28 @@ test("edits Ling config with /config and masks secrets", async () => {
         : path.join(appData, "ling-agent", "config.json");
     const saved = JSON.parse(
       await readFile(configPath, "utf8"),
-    ) as Record<string, unknown>;
-    assert.equal(saved.apiKey, "sk-test-secret");
-    assert.equal(saved.model, "test-model");
-    assert.equal(saved.baseUrl, "https://api.deepseek.com/v1");
-    assert.equal(saved.version, 1);
+    ) as {
+      version: number;
+      activeProviderId: string;
+      activeModelId: string;
+      providers: Array<{
+        id: string;
+        apiKey: string;
+        baseUrl: string;
+        api: string;
+        models: Array<{ id: string }>;
+      }>;
+    };
+    assert.equal(saved.version, 2);
+    assert.equal(saved.activeProviderId, "deepseek");
+    assert.equal(saved.activeModelId, "test-model");
+    assert.equal(saved.providers[0].apiKey, "sk-test-secret");
+    assert.equal(saved.providers[0].baseUrl, "https://api.deepseek.com/v1");
+    assert.equal(saved.providers[0].api, "openai-completions");
+    assert.equal(
+      saved.providers[0].models.some((model) => model.id === "test-model"),
+      true,
+    );
     assert.match(app.lastFrame() ?? "", /Saved model/);
   } finally {
     app.unmount();

@@ -93,6 +93,37 @@ async function main(): Promise<void> {
   assert.equal(configured.LING_API_BASE_URL, "https://api.deepseek.com/v1");
   assert.equal(configured.LING_EMBEDDING_MODEL, undefined);
 
+  const providerConfigured = buildSidecarEnv(
+    {
+      provider: "sub2api",
+      apiKey: "sk-sub",
+      model: "gpt-6.3-astra",
+      baseUrl: "http://192.168.18.80:14000/v1",
+      api: "openai-responses",
+      headers: { "X-Test": "yes" },
+    },
+    {
+      ...process.env,
+      LING_PROVIDER: "stale",
+      LING_API_HEADERS: '{"Stale":"1"}',
+    },
+  );
+  assert.equal(providerConfigured.LING_PROVIDER, "sub2api");
+  assert.equal(providerConfigured.LING_API_KEY, "sk-sub");
+  assert.equal(providerConfigured.LING_MODEL, "gpt-6.3-astra");
+  assert.equal(
+    providerConfigured.LING_API_BASE_URL,
+    "http://192.168.18.80:14000/v1",
+  );
+  assert.equal(
+    providerConfigured.LING_API_PROTOCOL,
+    "openai-responses",
+  );
+  assert.equal(
+    providerConfigured.LING_API_HEADERS,
+    '{"X-Test":"yes"}',
+  );
+
   const anthropic = buildSidecarEnv(
     { api: "anthropic-messages" },
     {
@@ -193,6 +224,7 @@ async function main(): Promise<void> {
   );
   assert.equal(unconfigured.LING_API_KEY, undefined);
   assert.equal(unconfigured.DEEPSEEK_API_KEY, undefined);
+  assert.equal(unconfigured.LING_API_HEADERS, undefined);
 
   const lines: string[] = [];
   let resolveUnexpectedExit: () => void = () => undefined;

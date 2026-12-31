@@ -29,12 +29,43 @@ export function packageVersion(): string {
   }
 }
 
+export type ApprovalMode = "manual" | "accept-write" | "auto" | "plan";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type ApiProtocol =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages";
+
+export interface ProviderModelConfig {
+  id: string;
+  label?: string;
+  contextWindowTokens?: number;
+  defaultEffort?: Effort;
+  supportsVision?: boolean;
+}
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  api: ApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  headers?: Record<string, string>;
+  models: ProviderModelConfig[];
+}
+
 export interface LingConfig {
   version?: number;
+  activeProviderId?: string;
+  activeModelId?: string;
+  providers?: ProviderConfig[];
+  // Derived from the active provider/model when loaded from disk; kept for
+  // compatibility with existing callers and v1 configs.
   apiKey?: string;
   model?: string;
   baseUrl?: string;
   api?: string;
+  provider?: string;
   effort?: string;
   maxSteps?: number;
   maxParallelTools?: number;
@@ -54,13 +85,35 @@ export interface LingConfig {
   [key: string]: unknown;
 }
 
-export type ApprovalMode = "manual" | "accept-write" | "auto" | "plan";
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
-export type ApiProtocol = "openai-completions" | "anthropic-messages";
+export interface ModelSelection {
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  modelLabel: string;
+  api: ApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  headers?: Record<string, string>;
+  contextWindowTokens: number;
+  effort: Effort;
+  compositeId: string;
+}
+
+export interface SelectionOverrides {
+  provider?: string;
+  model?: string;
+  baseUrl?: string;
+  api?: ApiProtocol;
+  effort?: Effort;
+  /** True when the user explicitly chose effort rather than inheriting. */
+  effortExplicit?: boolean;
+  contextWindowTokens?: number;
+}
 
 export interface CliOptions {
   workspace: string;
   mode: ApprovalMode;
+  provider?: string;
   model?: string;
   effort: Effort;
   api?: ApiProtocol;
@@ -84,8 +137,27 @@ export interface SidecarLaunch {
   cwd: string;
 }
 
+const API_PROTOCOL_DEFAULTS: Record<
+  ApiProtocol,
+  { model: string; baseUrl: string }
+> = {
+  "openai-completions": {
+    model: "deepseek-flash",
+    baseUrl: "https://api.deepseek.com/v1",
+  },
+  "openai-responses": {
+    model: "gpt-4.1",
+    baseUrl: "https://api.openai.com/v1",
+  },
+  "anthropic-messages": {
+    model: "deepseek-flash",
+    baseUrl: "https://api.deepseek.com/anthropic",
+  },
+};
+
 const CLEARED_ENV = [
   "LING_API_KEY",
+  "LING_API_HEADERS",
   "DEEPSEEK_API_KEY",
   "OPENAI_API_KEY",
   "LING_MODEL",
@@ -134,31 +206,67 @@ export function defaultConfigPath(): string {
     : path.join(os.homedir(), ".config", "ling-agent", "config.json");
 }
 
-export function loadConfig(configPath = defaultConfigPath()): LingConfig {
+export function legacyConfigPaths(): string[] {
+  if (process.platform === "win32") {
+    return [];
+  }
+  if (process.platform === "darwin") {
+    return [
+      path.join(
+        os.homedir(),
+        "Library",
+        "Application Support",
+        "Ling",
+        "config.json",
+      ),
+    ];
+  }
+  const configHome = process.env.XDG_CONFIG_HOME;
+  return [
+    configHome
+      ? path.join(configHome, "ling", "config.json")
+      : path.join(os.homedir(), ".config", "ling", "config.json"),
+  ];
+}
+
+function resolveExistingConfigPath(): string {
+  const canonical = defaultConfigPath();
+  if (fs.existsSync(canonical)) {
+    return canonical;
+  }
+  for (const legacy of legacyConfigPaths()) {
+    if (fs.existsSync(legacy)) {
+      return legacy;
+    }
+  }
+  return canonical;
+}
+
+export function loadConfig(configPath?: string): LingConfig {
+  const target = configPath ?? resolveExistingConfigPath();
   let raw: string;
   try {
-    raw = fs.readFileSync(configPath, "utf8");
+    raw = fs.readFileSync(target, "utf8");
   } catch {
     throw new Error(
-      `Ling config not found at ${configPath}. Configure Ling in VS Code first.`,
+      `Ling config not found at ${target}. Configure Ling in VS Code first.`,
     );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error(`Ling config is not valid JSON: ${configPath}`);
+    throw new Error(`Ling config is not valid JSON: ${target}`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Ling config must be a JSON object: ${configPath}`);
+    throw new Error(`Ling config must be a JSON object: ${target}`);
   }
-  return parsed as LingConfig;
+  return normalizeConfig(parsed as Record<string, unknown>);
 }
 
-export function loadConfigIfExists(
-  configPath = defaultConfigPath(),
-): LingConfig {
-  return fs.existsSync(configPath) ? loadConfig(configPath) : {};
+export function loadConfigIfExists(configPath?: string): LingConfig {
+  const target = configPath ?? resolveExistingConfigPath();
+  return fs.existsSync(target) ? loadConfig(target) : {};
 }
 
 export async function readConfigRecord(
@@ -210,11 +318,438 @@ export async function writeConfigRecord(
   }
 }
 
-export function requireApiKey(config: LingConfig): string {
-  const key = typeof config.apiKey === "string" ? config.apiKey.trim() : "";
-  if (!key) {
+export function normalizeConfig(
+  record: Record<string, unknown>,
+): LingConfig {
+  const effort = normalizeEffort(record.effort);
+  const globalContextWindow = intSetting(
+    record.contextWindowTokens,
+    1_000_000,
+    1024,
+    10_000_000,
+  );
+  const providers = normalizeProviders(record, effort, globalContextWindow);
+  const usedProviderIds = new Set(providers.map((item) => item.id));
+  let activeProviderId =
+    typeof record.activeProviderId === "string"
+      ? record.activeProviderId.trim()
+      : "";
+  let activeModelId =
+    typeof record.activeModelId === "string"
+      ? record.activeModelId.trim()
+      : "";
+  if (!usedProviderIds.has(activeProviderId)) {
+    const containing = activeModelId
+      ? providers.find((provider) =>
+          provider.models.some((model) => model.id === activeModelId),
+        )
+      : undefined;
+    activeProviderId = containing?.id ?? providers[0].id;
+  }
+  const selectedProvider =
+    providers.find((provider) => provider.id === activeProviderId) ??
+    providers[0];
+  if (
+    !activeModelId ||
+    !selectedProvider.models.some((model) => model.id === activeModelId)
+  ) {
+    activeModelId = selectedProvider.models[0].id;
+  }
+  const selectedModel =
+    selectedProvider.models.find(
+      (model) => model.id === activeModelId,
+    ) ?? selectedProvider.models[0];
+
+  const source = record as LingConfig;
+  return {
+    ...source,
+    version: 2,
+    activeProviderId: selectedProvider.id,
+    activeModelId: selectedModel.id,
+    providers,
+    apiKey: selectedProvider.apiKey,
+    model: selectedModel.id,
+    baseUrl: selectedProvider.baseUrl,
+    api: selectedProvider.api,
+    provider: selectedProvider.id,
+    effort,
+    maxSteps: source.maxSteps,
+    maxParallelTools: source.maxParallelTools,
+    commandTimeoutSeconds: source.commandTimeoutSeconds,
+    approvalTimeoutSeconds: source.approvalTimeoutSeconds,
+    contextWindowTokens: globalContextWindow,
+    keepLastUserTurns: source.keepLastUserTurns,
+    embeddingModel: source.embeddingModel,
+    embeddingBaseUrl: source.embeddingBaseUrl,
+    embeddingApiKey: source.embeddingApiKey,
+    computerUseEnabled: source.computerUseEnabled,
+    computerSessionTtlSeconds: source.computerSessionTtlSeconds,
+    computerSessionIdleSeconds: source.computerSessionIdleSeconds,
+    computerDeniedApps: source.computerDeniedApps,
+    computerAuditEnabled: source.computerAuditEnabled,
+    browserBridgePort: source.browserBridgePort,
+  };
+}
+
+/** Flatten a v2 config record for the TUI /config editor. */
+export function flattenConfigRecord(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  if (
+    record.version !== 2 ||
+    !Array.isArray(record.providers) ||
+    record.providers.length === 0
+  ) {
+    return record;
+  }
+  const normalized = normalizeConfig(record);
+  return {
+    ...record,
+    apiKey: normalized.apiKey,
+    model: normalized.model,
+    baseUrl: normalized.baseUrl,
+    api: normalized.api,
+    effort: normalized.effort,
+    contextWindowTokens: normalized.contextWindowTokens,
+  };
+}
+
+export function serializeConfigRecord(config: LingConfig): Record<string, unknown> {
+  const normalized = normalizeConfig(config as Record<string, unknown>);
+  const record: Record<string, unknown> = {
+    version: 2,
+    activeProviderId: normalized.activeProviderId,
+    activeModelId: normalized.activeModelId,
+    providers: (normalized.providers ?? []).map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      api: provider.api,
+      baseUrl: provider.baseUrl,
+      apiKey: provider.apiKey,
+      ...(provider.headers && Object.keys(provider.headers).length > 0
+        ? { headers: provider.headers }
+        : {}),
+      models: provider.models.map((model) => ({
+        id: model.id,
+        ...(model.label ? { label: model.label } : {}),
+        ...(model.contextWindowTokens !== undefined
+          ? { contextWindowTokens: model.contextWindowTokens }
+          : {}),
+        ...(model.defaultEffort
+          ? { defaultEffort: model.defaultEffort }
+          : {}),
+        ...(model.supportsVision !== undefined
+          ? { supportsVision: model.supportsVision }
+          : {}),
+      })),
+    })),
+    effort: normalized.effort,
+  };
+  for (const key of [
+    "maxSteps",
+    "maxParallelTools",
+    "commandTimeoutSeconds",
+    "approvalTimeoutSeconds",
+    "contextWindowTokens",
+    "keepLastUserTurns",
+    "embeddingModel",
+    "embeddingBaseUrl",
+    "embeddingApiKey",
+    "computerUseEnabled",
+    "computerSessionTtlSeconds",
+    "computerSessionIdleSeconds",
+    "computerDeniedApps",
+    "computerAuditEnabled",
+    "browserBridgePort",
+  ] as const) {
+    if (normalized[key] !== undefined) {
+      record[key] = normalized[key];
+    }
+  }
+  return record;
+}
+
+function normalizeProviders(
+  record: Record<string, unknown>,
+  effort: Effort,
+  globalContextWindow: number,
+): ProviderConfig[] {
+  const rawProviders = Array.isArray(record.providers)
+    ? record.providers
+    : [];
+  const usedIds = new Set<string>();
+  const providers: ProviderConfig[] = [];
+  for (let index = 0; index < rawProviders.length; index += 1) {
+    const raw = rawProviders[index];
+    if (!isRecord(raw)) {
+      continue;
+    }
+    const api = normalizeApiProtocol(raw.api);
+    let id = normalizeSlug(raw.id);
+    if (!id) {
+      id = normalizeSlug(raw.name) || `provider-${index + 1}`;
+    }
+    id = uniqueId(id, usedIds);
+    const name = normalizeProviderName(raw.name, id);
+    const baseUrl = normalizeBaseUrl(raw.baseUrl, api);
+    const apiKey = typeof raw.apiKey === "string" ? raw.apiKey.trim() : "";
+    const headers = normalizeHeaders(raw.headers);
+    providers.push({
+      id,
+      name,
+      api,
+      baseUrl,
+      apiKey,
+      ...(headers ? { headers } : {}),
+      models: normalizeModels(
+        raw.models,
+        api,
+        globalContextWindow,
+        effort,
+        typeof record.model === "string" ? record.model : undefined,
+      ),
+    });
+  }
+  if (providers.length > 0) {
+    return providers;
+  }
+  return [legacyProvider(record, effort, globalContextWindow)];
+}
+
+function legacyProvider(
+  record: Record<string, unknown>,
+  effort: Effort,
+  globalContextWindow: number,
+): ProviderConfig {
+  const api = normalizeApiProtocol(record.api);
+  const baseUrl = normalizeBaseUrl(record.baseUrl, api);
+  const host = hostnameOf(baseUrl);
+  const legacyProviderId =
+    typeof record.provider === "string" ? record.provider.trim() : "";
+  const id =
+    normalizeSlug(legacyProviderId) ||
+    (host === "deepseek.com" || host.endsWith(".deepseek.com")
+      ? "deepseek"
+      : host === "api.openai.com"
+        ? "openai"
+        : "default");
+  const model =
+    typeof record.model === "string" && record.model.trim()
+      ? record.model.trim()
+      : API_PROTOCOL_DEFAULTS[api].model;
+  const contextWindowTokens = intSetting(
+    record.contextWindowTokens,
+    globalContextWindow,
+    1024,
+    10_000_000,
+  );
+  const apiKey = typeof record.apiKey === "string" ? record.apiKey.trim() : "";
+  const headers = normalizeHeaders(record.headers);
+  return {
+    id,
+    name: normalizeProviderName(undefined, id),
+    api,
+    baseUrl,
+    apiKey,
+    ...(headers ? { headers } : {}),
+    models: [
+      {
+        id: model,
+        label: defaultModelLabel(model),
+        contextWindowTokens,
+        defaultEffort: effort,
+      },
+    ],
+  };
+}
+
+function normalizeModels(
+  value: unknown,
+  api: ApiProtocol,
+  globalContextWindow: number,
+  effort: Effort,
+  legacyModel: string | undefined,
+): ProviderModelConfig[] {
+  const rawModels = Array.isArray(value) ? value : [];
+  const usedIds = new Set<string>();
+  const models: ProviderModelConfig[] = [];
+  for (const raw of rawModels) {
+    if (!isRecord(raw)) {
+      continue;
+    }
+    const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!rawId) {
+      continue;
+    }
+    const id = uniqueId(rawId, usedIds);
+    const label =
+      typeof raw.label === "string" && raw.label.trim()
+        ? raw.label.trim()
+        : defaultModelLabel(id);
+    const contextWindowTokens = optionalIntSetting(
+      raw.contextWindowTokens,
+      1024,
+      10_000_000,
+    );
+    const defaultEffort = optionalEffort(raw.defaultEffort);
+    const supportsVision =
+      typeof raw.supportsVision === "boolean"
+        ? raw.supportsVision
+        : undefined;
+    models.push({
+      id,
+      label,
+      ...(contextWindowTokens !== undefined
+        ? { contextWindowTokens }
+        : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+      ...(supportsVision !== undefined ? { supportsVision } : {}),
+    });
+  }
+  if (models.length > 0) {
+    return models;
+  }
+  const model = legacyModel?.trim() || API_PROTOCOL_DEFAULTS[api].model;
+  return [
+    {
+      id: model,
+      label: defaultModelLabel(model),
+      contextWindowTokens: globalContextWindow,
+      defaultEffort: effort,
+    },
+  ];
+}
+
+export function modelCatalog(config: LingConfig): ModelSelection[] {
+  const normalized = normalizeConfig(config);
+  const selections: ModelSelection[] = [];
+  for (const provider of normalized.providers ?? []) {
+    for (const model of provider.models) {
+      selections.push(
+        selectionFor(
+          normalized,
+          provider,
+          model,
+          {},
+        ),
+      );
+    }
+  }
+  return selections;
+}
+
+export function findModelSelection(
+  config: LingConfig,
+  compositeId: string,
+): ModelSelection | undefined {
+  return modelCatalog(config).find(
+    (selection) => selection.compositeId === compositeId,
+  );
+}
+
+export function resolveModelSelection(
+  config: LingConfig,
+  overrides: SelectionOverrides = {},
+): ModelSelection {
+  const normalized = normalizeConfig(config);
+  const providers = normalized.providers ?? [];
+  const requestedModel = overrides.model?.trim() ?? "";
+  let providerId = overrides.provider?.trim() ?? "";
+  let modelOverride = requestedModel;
+  if (!providerId && requestedModel.includes("/")) {
+    const slash = requestedModel.indexOf("/");
+    const prefix = requestedModel.slice(0, slash);
+    const rest = requestedModel.slice(slash + 1);
+    if (
+      prefix &&
+      rest &&
+      providers.some((provider) => provider.id === prefix)
+    ) {
+      providerId = prefix;
+      modelOverride = rest;
+    }
+  }
+  if (providerId && !providers.some((provider) => provider.id === providerId)) {
     throw new Error(
-      `Ling has no API key. Set it in VS Code or in ${defaultConfigPath()}.`,
+      `Unknown provider: ${providerId}. Available: ${providers
+        .map((provider) => provider.id)
+        .join(", ")}.`,
+    );
+  }
+  const provider =
+    providers.find((item) => item.id === providerId) ??
+    providers.find((item) => item.id === normalized.activeProviderId) ??
+    providers[0];
+  let model: ProviderModelConfig | undefined;
+  if (modelOverride) {
+    model = provider.models.find((item) => item.id === modelOverride);
+    if (!model) {
+      // Allow --model to target a model not pre-registered in config.
+      model = { id: modelOverride };
+    }
+  } else if (
+    !providerId ||
+    provider.id === normalized.activeProviderId
+  ) {
+    model = provider.models.find(
+      (item) => item.id === normalized.activeModelId,
+    );
+  }
+  model ??= provider.models[0];
+  return selectionFor(normalized, provider, model, overrides);
+}
+
+function selectionFor(
+  config: LingConfig,
+  provider: ProviderConfig,
+  model: ProviderModelConfig,
+  overrides: SelectionOverrides,
+): ModelSelection {
+  const api = overrides.api ?? provider.api;
+  const baseUrl = (
+    overrides.baseUrl?.trim() ||
+    provider.baseUrl ||
+    API_PROTOCOL_DEFAULTS[api].baseUrl
+  ).replace(/\/+$/, "");
+  const contextWindowTokens =
+    overrides.contextWindowTokens ??
+    model.contextWindowTokens ??
+    config.contextWindowTokens ??
+    1_000_000;
+  const effort = overrides.effortExplicit
+    ? (overrides.effort ?? normalizeEffort(config.effort))
+    : (model.defaultEffort ??
+      overrides.effort ??
+      normalizeEffort(config.effort));
+  return {
+    providerId: provider.id,
+    providerName: provider.name,
+    modelId: model.id,
+    modelLabel: model.label ?? defaultModelLabel(model.id),
+    api,
+    baseUrl,
+    apiKey: provider.apiKey,
+    ...(provider.headers ? { headers: provider.headers } : {}),
+    contextWindowTokens,
+    effort,
+    compositeId: `${provider.id}/${model.id}`,
+  };
+}
+
+export function requireApiKey(
+  config: LingConfig,
+  selection?: ModelSelection,
+): string {
+  const key = selection
+    ? selection.apiKey.trim()
+    : (normalizeConfig(config).apiKey ?? "").trim();
+  if (!key) {
+    const providerId =
+      selection?.providerId ?? normalizeConfig(config).activeProviderId;
+    throw new Error(
+      `Ling has no API key for provider ${
+        providerId ?? "default"
+      }. Set it in VS Code or in ${defaultConfigPath()}.`,
     );
   }
   return key;
@@ -247,46 +782,73 @@ export function buildSidecarEnv(
   options: CliOptions,
   surface: "tui" | "acp" | "orca" = "tui",
 ): NodeJS.ProcessEnv {
+  const normalized = normalizeConfig(config);
+  const selection = resolveModelSelection(normalized, {
+    provider: options.provider,
+    model: options.model,
+    baseUrl: options.baseUrl,
+    api: options.api,
+    effort: options.effort,
+    effortExplicit: true,
+  });
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of CLEARED_ENV) {
     delete env[name];
   }
   env.LING_SURFACE = surface;
 
-  const apiKey =
-    typeof config.apiKey === "string" ? config.apiKey.trim() : "";
-  if (apiKey) {
-    env.LING_API_KEY = apiKey;
+  if (selection.apiKey) {
+    env.LING_API_KEY = selection.apiKey;
   }
-  setIf(env, "LING_MODEL", options.model ?? config.model);
-  setIf(env, "LING_API_BASE_URL", options.baseUrl ?? config.baseUrl);
-  setIf(env, "LING_API_PROTOCOL", options.api ?? config.api);
-  setIf(env, "LING_MAX_STEPS", config.maxSteps);
-  setIf(env, "LING_MAX_PARALLEL_TOOLS", config.maxParallelTools);
-  setIf(env, "LING_COMMAND_TIMEOUT_SECONDS", config.commandTimeoutSeconds);
-  setIf(env, "LING_APPROVAL_TIMEOUT_SECONDS", config.approvalTimeoutSeconds);
-  setIf(env, "LING_CONTEXT_WINDOW_TOKENS", config.contextWindowTokens);
-  setIf(env, "LING_KEEP_LAST_USER_TURNS", config.keepLastUserTurns);
-  setIf(env, "LING_BROWSER_BRIDGE_PORT", config.browserBridgePort);
-  setIf(env, "LING_EMBEDDING_MODEL", config.embeddingModel);
-  setIf(env, "LING_EMBEDDING_BASE_URL", config.embeddingBaseUrl);
-  setIf(env, "LING_EMBEDDING_API_KEY", config.embeddingApiKey);
-  if (config.computerUseEnabled !== undefined) {
-    env.LING_COMPUTER_ENABLED = config.computerUseEnabled ? "1" : "0";
+  setIf(env, "LING_PROVIDER", selection.providerId);
+  setIf(env, "LING_MODEL", selection.modelId);
+  setIf(env, "LING_API_BASE_URL", selection.baseUrl);
+  setIf(env, "LING_API_PROTOCOL", selection.api);
+  if (selection.headers && Object.keys(selection.headers).length > 0) {
+    env.LING_API_HEADERS = JSON.stringify(selection.headers);
+  }
+  setIf(
+    env,
+    "LING_CONTEXT_WINDOW_TOKENS",
+    selection.contextWindowTokens,
+  );
+  setIf(env, "LING_MAX_STEPS", normalized.maxSteps);
+  setIf(env, "LING_MAX_PARALLEL_TOOLS", normalized.maxParallelTools);
+  setIf(
+    env,
+    "LING_COMMAND_TIMEOUT_SECONDS",
+    normalized.commandTimeoutSeconds,
+  );
+  setIf(
+    env,
+    "LING_APPROVAL_TIMEOUT_SECONDS",
+    normalized.approvalTimeoutSeconds,
+  );
+  setIf(env, "LING_KEEP_LAST_USER_TURNS", normalized.keepLastUserTurns);
+  setIf(env, "LING_BROWSER_BRIDGE_PORT", normalized.browserBridgePort);
+  setIf(env, "LING_EMBEDDING_MODEL", normalized.embeddingModel);
+  setIf(env, "LING_EMBEDDING_BASE_URL", normalized.embeddingBaseUrl);
+  setIf(env, "LING_EMBEDDING_API_KEY", normalized.embeddingApiKey);
+  if (normalized.computerUseEnabled !== undefined) {
+    env.LING_COMPUTER_ENABLED = normalized.computerUseEnabled ? "1" : "0";
   }
   setIf(
     env,
     "LING_COMPUTER_SESSION_TTL_SECONDS",
-    config.computerSessionTtlSeconds,
+    normalized.computerSessionTtlSeconds,
   );
   setIf(
     env,
     "LING_COMPUTER_SESSION_IDLE_SECONDS",
-    config.computerSessionIdleSeconds,
+    normalized.computerSessionIdleSeconds,
   );
-  setIf(env, "LING_COMPUTER_DENIED_APPS", config.computerDeniedApps);
-  if (config.computerAuditEnabled !== undefined) {
-    env.LING_COMPUTER_AUDIT_ENABLED = config.computerAuditEnabled
+  setIf(
+    env,
+    "LING_COMPUTER_DENIED_APPS",
+    normalized.computerDeniedApps,
+  );
+  if (normalized.computerAuditEnabled !== undefined) {
+    env.LING_COMPUTER_AUDIT_ENABLED = normalized.computerAuditEnabled
       ? "1"
       : "0";
   }
@@ -364,4 +926,143 @@ export function resolveSidecar(options: CliOptions): SidecarLaunch {
     args: ["-m", "ling_rpc"],
     cwd: lingRoot,
   };
+}
+
+function normalizeSlug(value: unknown): string {
+  if (typeof value !== "string") {
+    return "";
+  }
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .replace(/[._-]+$/, "");
+}
+
+function uniqueId(base: string, used: Set<string>): string {
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+function normalizeProviderName(value: unknown, id: string): string {
+  if (typeof value === "string" && value.trim()) {
+    return value.trim();
+  }
+  const names: Record<string, string> = {
+    deepseek: "DeepSeek",
+    sub2api: "Sub2API",
+    openai: "OpenAI",
+    anthropic: "Anthropic",
+    default: "Default",
+  };
+  return names[id] ?? id;
+}
+
+function defaultModelLabel(id: string): string {
+  if (id === "deepseek-flash") {
+    return "DeepSeek Flash";
+  }
+  return id;
+}
+
+function normalizeBaseUrl(value: unknown, api: ApiProtocol): string {
+  const text =
+    typeof value === "string" && value.trim()
+      ? value.trim()
+      : API_PROTOCOL_DEFAULTS[api].baseUrl;
+  return text.replace(/\/+$/, "");
+}
+
+function normalizeHeaders(
+  value: unknown,
+): Record<string, string> | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const entries: Array<[string, string]> = [];
+  for (const [rawKey, rawValue] of Object.entries(value)) {
+    const key = rawKey.trim();
+    if (!key || typeof rawValue !== "string") {
+      continue;
+    }
+    const text = rawValue.trim();
+    if (text) {
+      entries.push([key, text]);
+    }
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function hostnameOf(value: string): string {
+  try {
+    return new URL(value).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function normalizeApiProtocol(value: unknown): ApiProtocol {
+  return value === "openai-completions" ||
+    value === "openai-responses" ||
+    value === "anthropic-messages"
+    ? value
+    : "openai-completions";
+}
+
+function normalizeEffort(value: unknown): Effort {
+  return value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
+    ? value
+    : "high";
+}
+
+function optionalEffort(value: unknown): Effort | undefined {
+  return value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
+    ? value
+    : undefined;
+}
+
+function intSetting(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+    ? value
+    : fallback;
+}
+
+function optionalIntSetting(
+  value: unknown,
+  min: number,
+  max: number,
+): number | undefined {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+    ? value
+    : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

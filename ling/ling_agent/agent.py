@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Sequence
 
@@ -904,6 +905,37 @@ class CodingAgent:
             self._session.approvals.cancel_all("Run cancelled")
         if self.questions is not None:
             await self.questions.cancel_all("Run cancelled")
+
+    def set_model(
+        self,
+        model: Model,
+        stream_fn: StreamFunction,
+        *,
+        context_window_tokens: int | None = None,
+    ) -> None:
+        if self._closed:
+            raise RuntimeError("CodingAgent is closed")
+        if context_window_tokens is not None:
+            if (
+                isinstance(context_window_tokens, bool)
+                or not isinstance(context_window_tokens, int)
+                or not 1024 <= context_window_tokens <= 10_000_000
+            ):
+                raise ValueError(
+                    "context_window_tokens must be between 1024 and 10000000"
+                )
+            self.config = replace(
+                self.config,
+                compaction=replace(
+                    self.config.compaction,
+                    window_nominal_tokens=context_window_tokens,
+                ),
+            )
+        self.model = model
+        self.stream_fn = stream_fn
+        self.subagents.model = model
+        self.subagents.stream_fn = stream_fn
+        self.subagents.config = self.config
 
     async def set_approval_mode(self, mode: ApprovalMode) -> None:
         session = await self._ensure_session()

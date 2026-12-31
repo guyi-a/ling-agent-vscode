@@ -1,3 +1,9 @@
+import {
+  flattenConfigRecord,
+  normalizeConfig,
+  serializeConfigRecord,
+} from "./config.js";
+
 export type ConfigFieldKind =
   | "string"
   | "secret"
@@ -43,7 +49,11 @@ export const CONFIG_FIELDS: ConfigField[] = [
     label: "api",
     kind: "enum",
     defaultValue: "openai-completions",
-    options: ["openai-completions", "anthropic-messages"],
+    options: [
+      "openai-completions",
+      "openai-responses",
+      "anthropic-messages",
+    ],
   },
   {
     key: "effort",
@@ -173,9 +183,10 @@ export const CONFIG_FIELDS: ConfigField[] = [
 export function configValues(
   record: Record<string, unknown>,
 ): Record<string, string> {
+  const flattened = flattenConfigRecord(record);
   const values: Record<string, string> = {};
   for (const field of CONFIG_FIELDS) {
-    values[field.key] = configValue(field, record[field.key]);
+    values[field.key] = configValue(field, flattened[field.key]);
   }
   return values;
 }
@@ -271,7 +282,70 @@ export function buildConfigRecord(
       record[field.key] = value;
     }
   }
-  return record;
+  if (
+    original.version === 2 &&
+    Array.isArray(original.providers) &&
+    original.providers.length > 0
+  ) {
+    const providers = original.providers.map((provider) =>
+      typeof provider === "object" && provider !== null
+        ? {
+            ...(provider as Record<string, unknown>),
+            models: Array.isArray(
+              (provider as Record<string, unknown>).models,
+            )
+              ? [
+                  ...((provider as Record<string, unknown>)
+                    .models as unknown[]),
+                ]
+              : [],
+          }
+        : provider,
+    );
+    const activeIndex = providers.findIndex(
+      (provider) =>
+        typeof provider === "object" &&
+        provider !== null &&
+        (provider as Record<string, unknown>).id ===
+          original.activeProviderId,
+    );
+    const target = providers[activeIndex >= 0 ? activeIndex : 0];
+    if (typeof target === "object" && target !== null) {
+      const entry = target as Record<string, unknown>;
+      entry.apiKey = record.apiKey;
+      entry.baseUrl = record.baseUrl;
+      entry.api = record.api;
+      const models = Array.isArray(entry.models)
+        ? (entry.models as unknown[])
+        : [];
+      const modelId = String(record.model ?? "").trim();
+      if (
+        modelId &&
+        !models.some(
+          (model) =>
+            typeof model === "object" &&
+            model !== null &&
+            (model as Record<string, unknown>).id === modelId,
+        )
+      ) {
+        models.push({
+          id: modelId,
+          contextWindowTokens: record.contextWindowTokens,
+          defaultEffort: record.effort,
+        });
+      }
+      entry.models = models;
+    }
+    record.providers = providers;
+    record.activeModelId = record.model;
+    record.version = 2;
+    delete record.apiKey;
+    delete record.model;
+    delete record.baseUrl;
+    delete record.api;
+    delete record.provider;
+  }
+  return serializeConfigRecord(normalizeConfig(record));
 }
 
 export function configDisplayValue(

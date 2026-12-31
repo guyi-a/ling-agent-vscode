@@ -10,6 +10,8 @@ import { join } from "node:path";
 import {
   DEFAULT_SETTINGS,
   migrateApiKey,
+  migrateSettingsFiles,
+  normalizeSettings,
   readSettings,
   writeSettings,
 } from "../src/settings/config";
@@ -87,12 +89,27 @@ async function main(): Promise<void> {
     assert.equal(migrated.source, "DEEPSEEK_API_KEY");
     assert.equal(migrated.settings.apiKey, "sk-deepseek");
 
+    const migratedProvider = migrated.settings.providers[0];
     await writeSettings(
       {
         ...migrated.settings,
-        model: " deepseek-reasoner ",
-        baseUrl: "https://example.test/v1///",
-        api: "anthropic-messages",
+        activeProviderId: migratedProvider.id,
+        activeModelId: "deepseek-reasoner",
+        providers: [
+          {
+            ...migratedProvider,
+            baseUrl: "https://example.test/v1///",
+            api: "anthropic-messages",
+            apiKey: " sk-deepseek ",
+            models: [
+              {
+                ...migratedProvider.models[0],
+                id: " deepseek-reasoner ",
+                label: "DeepSeek Reasoner",
+              },
+            ],
+          },
+        ],
         effort: "xhigh",
         embeddingModel: " text-embedding-v4 ",
         embeddingBaseUrl:
@@ -127,15 +144,141 @@ async function main(): Promise<void> {
 
     const raw = JSON.parse(await readFile(configPath, "utf8")) as {
       version: number;
+      apiKey?: string;
+      activeProviderId: string;
+      activeModelId: string;
+      providers: Array<{
+        id: string;
+        apiKey: string;
+        models: Array<{ id: string; label?: string }>;
+      }>;
     };
-    assert.equal(raw.version, 1);
+    assert.equal(raw.version, 2);
+    assert.equal(raw.apiKey, undefined);
+    assert.equal(raw.activeProviderId, "deepseek");
+    assert.equal(raw.activeModelId, "deepseek-reasoner");
+    assert.equal(raw.providers[0].apiKey, "sk-deepseek");
+    assert.equal(raw.providers[0].models[0].id, "deepseek-reasoner");
+    assert.equal(raw.providers[0].models[0].label, "DeepSeek Reasoner");
 
     const existing = migrateApiKey(
-      { ...DEFAULT_SETTINGS, apiKey: "sk-existing" },
+      normalizeSettings({
+        ...DEFAULT_SETTINGS,
+        providers: DEFAULT_SETTINGS.providers.map((provider) => ({
+          ...provider,
+          apiKey: "sk-existing",
+        })),
+      }),
       { LING_API_KEY: "sk-ling", DEEPSEEK_API_KEY: "sk-deepseek" },
     );
     assert.equal(existing.migrated, false);
     assert.equal(existing.settings.apiKey, "sk-existing");
+
+    const multi = normalizeSettings({
+      version: 2,
+      activeProviderId: "missing",
+      activeModelId: "gpt-6.3-astra",
+      providers: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          api: "openai-completions",
+          baseUrl: "https://api.deepseek.com/v1/",
+          apiKey: " sk-deep ",
+          models: [
+            {
+              id: "deepseek-flash",
+              label: "DeepSeek Flash",
+              contextWindowTokens: 1000000,
+              defaultEffort: "high",
+            },
+          ],
+        },
+        {
+          id: "sub2api",
+          name: "Sub2API",
+          api: "openai-responses",
+          baseUrl: "http://192.168.18.80:14000/v1/",
+          apiKey: " sk-sub ",
+          headers: { "X-Test": " yes " },
+          models: [
+            {
+              id: "gpt-6.3-astra",
+              label: "GPT-6.3 Astra",
+              contextWindowTokens: 1050000,
+              defaultEffort: "medium",
+              supportsVision: true,
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(multi.activeProviderId, "sub2api");
+    assert.equal(multi.activeModelId, "gpt-6.3-astra");
+    assert.equal(multi.model, "gpt-6.3-astra");
+    assert.equal(multi.api, "openai-responses");
+    assert.equal(multi.apiKey, "sk-sub");
+    assert.equal(multi.providers[0].baseUrl, "https://api.deepseek.com/v1");
+    assert.equal(multi.providers[1].baseUrl, "http://192.168.18.80:14000/v1");
+    assert.deepEqual(multi.providers[1].headers, { "X-Test": "yes" });
+
+    const primaryPath = join(dir, "canonical", "config.json");
+    const legacyPath = join(dir, "legacy", "config.json");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(dir, "canonical"), { recursive: true });
+    await mkdir(join(dir, "legacy"), { recursive: true });
+    await writeFile(
+      primaryPath,
+      JSON.stringify({
+        version: 1,
+        apiKey: "sk-deepseek",
+        model: "deepseek-flash",
+        baseUrl: "https://api.deepseek.com/v1",
+        api: "openai-completions",
+        effort: "high",
+      }),
+      "utf8",
+    );
+    await writeFile(
+      legacyPath,
+      JSON.stringify({
+        version: 1,
+        apiKey: "sk-sub2api",
+        model: "gpt-6.3-astra",
+        baseUrl: "http://192.168.18.80:14000/v1",
+        api: "openai-responses",
+        effort: "medium",
+      }),
+      "utf8",
+    );
+    const mergedFiles = await migrateSettingsFiles(primaryPath, [
+      legacyPath,
+    ]);
+    assert.equal(mergedFiles.migrated, true);
+    assert.equal(mergedFiles.sources.length, 1);
+    assert.equal(mergedFiles.settings.providers.length, 2);
+    assert.equal(mergedFiles.settings.activeProviderId, "deepseek");
+    assert.equal(
+      mergedFiles.settings.providers.some(
+        (provider) =>
+          provider.api === "openai-responses" &&
+          provider.apiKey === "sk-sub2api",
+      ),
+      true,
+    );
+    const mergedRaw = JSON.parse(
+      await readFile(primaryPath, "utf8"),
+    ) as { version: number; providers: unknown[] };
+    assert.equal(mergedRaw.version, 2);
+    assert.equal(mergedRaw.providers.length, 2);
+    let legacyArchived = false;
+    try {
+      await readFile(`${legacyPath}.migrated`, "utf8");
+      legacyArchived = true;
+    } catch {
+      legacyArchived = false;
+    }
+    assert.equal(legacyArchived, true);
 
     const precedence = migrateApiKey(
       { ...DEFAULT_SETTINGS, apiKey: "" },

@@ -5,6 +5,7 @@ import {
   buildSidecarEnv,
   packageVersion,
   requireApiKey,
+  resolveModelSelection,
   resolveSidecar,
   type CliOptions,
   type LingConfig,
@@ -13,11 +14,21 @@ import { SidecarClient } from "../rpc.js";
 import type { InitializeResult, SessionSnapshot } from "../types.js";
 import { App } from "./App.js";
 
-function makeRedactor(secret: string): (text: string) => string {
-  if (!secret) {
+function makeRedactor(secrets: string[]): (text: string) => string {
+  const values = secrets
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0)
+    .sort((left, right) => right.length - left.length);
+  if (values.length === 0) {
     return (text) => text;
   }
-  return (text) => text.split(secret).join("<redacted>");
+  return (text) => {
+    let result = text;
+    for (const secret of values) {
+      result = result.split(secret).join("<redacted>");
+    }
+    return result;
+  };
 }
 
 export async function runTui(
@@ -31,11 +42,18 @@ export async function runTui(
     );
   }
 
-  const apiKey =
-    typeof config.apiKey === "string" ? config.apiKey.trim() : "";
+  const selection = resolveModelSelection(config, {
+    provider: options.provider,
+    model: options.model,
+    baseUrl: options.baseUrl,
+    api: options.api,
+    effort: options.effort,
+    effortExplicit: true,
+  });
+  const apiKey = selection.apiKey.trim();
   const initialPrompt = options.prompt?.trim() || undefined;
   if (initialPrompt) {
-    requireApiKey(config);
+    requireApiKey(config, selection);
   }
   const launch = resolveSidecar(options);
   const env = buildSidecarEnv(config, options);
@@ -43,7 +61,10 @@ export async function runTui(
     launch,
     env,
     debugLog: options.debugLog,
-    redact: makeRedactor(apiKey),
+    redact: makeRedactor([
+      selection.apiKey,
+      ...(config.providers ?? []).map((provider) => provider.apiKey),
+    ]),
   });
 
   await client.start();
@@ -96,7 +117,7 @@ export async function runTui(
       <App
         client={client}
         workspace={options.workspace}
-        model={options.model ?? config.model ?? "unknown"}
+        model={selection.compositeId}
         initialMode={snapshot.approvalMode ?? options.mode}
         initialEffort={options.effort}
         initialSnapshot={snapshot}

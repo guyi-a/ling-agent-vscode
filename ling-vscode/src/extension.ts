@@ -59,11 +59,16 @@ import {
 import { SelectionCodeLensProvider } from "./selectionCodeLens";
 import {
   DEFAULT_SETTINGS,
+  activeModel,
+  activeProvider,
   migrateApiKey,
+  migrateSettingsFiles,
+  normalizeSettings,
   readSettings,
   settingsPath,
   writeSettings,
   type LingSettings,
+  type ProviderSettings,
 } from "./settings/config";
 import {
   SidecarClient,
@@ -121,16 +126,21 @@ function browserBridgePortFromEnv(): number | undefined {
 }
 
 function sidecarSettings(settings: LingSettings): SidecarSettings {
+  const provider = activeProvider(settings);
+  const model = activeModel(settings);
   return {
-    apiKey: settings.apiKey || undefined,
-    model: settings.model,
-    baseUrl: settings.baseUrl,
-    api: settings.api,
+    provider: provider.id,
+    apiKey: provider.apiKey || undefined,
+    model: model.id,
+    baseUrl: provider.baseUrl,
+    api: provider.api,
+    headers: provider.headers,
     maxSteps: settings.maxSteps,
     maxParallelTools: settings.maxParallelTools,
     commandTimeoutSeconds: settings.commandTimeoutSeconds,
     approvalTimeoutSeconds: settings.approvalTimeoutSeconds,
-    contextWindowTokens: settings.contextWindowTokens,
+    contextWindowTokens:
+      model.contextWindowTokens ?? settings.contextWindowTokens,
     keepLastUserTurns: settings.keepLastUserTurns,
     browserBridgePort: browserBridgePortFromEnv(),
     embeddingModel: settings.embeddingModel || undefined,
@@ -151,12 +161,26 @@ export async function activate(
   const configPath = settingsPath();
   let settings: LingSettings;
   try {
-    settings = await readSettings(configPath);
+    const migration = await migrateSettingsFiles(configPath);
+    for (const diagnostic of migration.diagnostics) {
+      output.appendLine(diagnostic);
+    }
+    if (migration.migrated) {
+      output.appendLine(`Ling configuration migrated to ${configPath}`);
+    }
+    settings = migration.settings;
   } catch (error) {
     output.appendLine(
-      `Unable to read Ling settings: ${formatError(error)}`,
+      `Unable to migrate Ling settings: ${formatError(error)}`,
     );
-    settings = { ...DEFAULT_SETTINGS };
+    try {
+      settings = await readSettings(configPath);
+    } catch (readError) {
+      output.appendLine(
+        `Unable to read Ling settings: ${formatError(readError)}`,
+      );
+      settings = normalizeSettings(DEFAULT_SETTINGS);
+    }
   }
 
   if (!settings.apiKey) {
@@ -1245,11 +1269,20 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     const diffInline = vscode.workspace
       .getConfiguration("ling")
       .get<boolean>("diff.inlineView", true);
+    const provider = activeProvider(this.settings);
+    const model = activeModel(this.settings);
     return {
-      apiKey: this.settings.apiKey,
-      model: this.settings.model,
-      baseUrl: this.settings.baseUrl,
-      api: this.settings.api,
+      activeProviderId: this.settings.activeProviderId,
+      activeModelId: this.settings.activeModelId,
+      providers: this.settings.providers.map((item) => ({
+        ...item,
+        ...(item.headers ? { headers: { ...item.headers } } : {}),
+        models: item.models.map((entry) => ({ ...entry })),
+      })),
+      apiKey: provider.apiKey,
+      model: model.id,
+      baseUrl: provider.baseUrl,
+      api: provider.api,
       effort: this.settings.effort,
       diffView: diffInline ? "inline" : "sideBySide",
       maxSteps: this.settings.maxSteps,
@@ -1694,28 +1727,86 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
   private async handleSettingsSave(
     value: Extract<WebviewToHostMessage, { type: "settings.save" }>,
   ): Promise<void> {
-    const model = value.model.trim();
-    const baseUrl = value.baseUrl.trim().replace(/\/+$/, "");
     const embeddingModel = value.embeddingModel.trim();
     const embeddingBaseUrl = value.embeddingBaseUrl
       .trim()
       .replace(/\/+$/, "");
     const embeddingApiKey = value.embeddingApiKey.trim();
-    if (!model || !baseUrl) {
+    let providers: ProviderSettings[];
+    if (value.providers && value.providers.length > 0) {
+      providers = value.providers.map((provider) => ({
+        id: provider.id.trim(),
+        name: provider.name.trim(),
+        api: provider.api,
+        baseUrl: provider.baseUrl.trim().replace(/\/+$/, ""),
+        apiKey: provider.apiKey.trim(),
+        ...(provider.headers && Object.keys(provider.headers).length > 0
+          ? { headers: provider.headers }
+          : {}),
+        models: provider.models.map((model) => ({
+          id: model.id.trim(),
+          ...(model.label?.trim()
+            ? { label: model.label.trim() }
+            : {}),
+          ...(model.contextWindowTokens !== undefined
+            ? { contextWindowTokens: model.contextWindowTokens }
+            : {}),
+          ...(model.defaultEffort
+            ? { defaultEffort: model.defaultEffort }
+            : {}),
+          ...(model.supportsVision !== undefined
+            ? { supportsVision: model.supportsVision }
+            : {}),
+        })),
+      }));
+    } else {
+      const model = value.model.trim();
+      const baseUrl = value.baseUrl.trim().replace(/\/+$/, "");
+      if (!model || !baseUrl) {
+        this.postToWebview({
+          type: "ling.settings-saved",
+          settings: this.settingsView(),
+          error: "Model and API Base URL must not be empty.",
+        });
+        return;
+      }
+      providers = [
+        {
+          id: "default",
+          name: "Default",
+          api: value.api ?? "openai-completions",
+          baseUrl,
+          apiKey: value.apiKey.trim(),
+          models: [{ id: model }],
+        },
+      ];
+    }
+    if (
+      providers.some(
+        (provider) =>
+          !provider.id ||
+          !provider.name ||
+          !provider.baseUrl ||
+          provider.models.length === 0 ||
+          provider.models.some((model) => !model.id),
+      )
+    ) {
       this.postToWebview({
         type: "ling.settings-saved",
         settings: this.settingsView(),
-        error: "Model and API Base URL must not be empty.",
+        error:
+          "Each provider needs an ID, name, Base URL, and at least one model with an ID.",
       });
       return;
     }
 
-    const next: LingSettings = {
-      version: 1,
-      apiKey: value.apiKey.trim(),
-      model,
-      baseUrl,
-      api: value.api ?? "openai-completions",
+    const next = normalizeSettings({
+      version: 2,
+      activeProviderId:
+        value.activeProviderId ?? providers[0].id,
+      activeModelId:
+        value.activeModelId ?? providers[0].models[0].id,
+      providers,
       effort: value.effort,
       maxSteps: value.maxSteps,
       maxParallelTools: value.maxParallelTools,
@@ -1731,7 +1822,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
       computerSessionIdleSeconds: value.computerSessionIdleSeconds,
       computerDeniedApps: value.computerDeniedApps.trim(),
       computerAuditEnabled: value.computerAuditEnabled,
-    };
+    });
 
     try {
       await writeSettings(next, this.configPath);

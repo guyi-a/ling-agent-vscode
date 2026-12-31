@@ -488,7 +488,28 @@ export interface IndexBuildStats extends IndexStatus {
   error?: string;
 }
 
+export interface ProviderModelView {
+  id: string;
+  label?: string;
+  contextWindowTokens?: number;
+  defaultEffort?: EffortLevel;
+  supportsVision?: boolean;
+}
+
+export interface ProviderView {
+  id: string;
+  name: string;
+  api: ApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  headers?: Record<string, string>;
+  models: ProviderModelView[];
+}
+
 export interface SettingsView {
+  activeProviderId: string;
+  activeModelId: string;
+  providers: ProviderView[];
   apiKey: string;
   model: string;
   baseUrl: string;

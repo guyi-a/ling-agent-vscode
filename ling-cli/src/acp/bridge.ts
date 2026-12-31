@@ -1,8 +1,11 @@
 import {
   buildSidecarEnv,
   resolveSidecar,
+  type ApprovalMode,
   type CliOptions,
+  type Effort,
   type LingConfig,
+  type ModelSelection,
 } from "../config.js";
 import { SidecarClient } from "../rpc.js";
 import type {
@@ -23,6 +26,7 @@ import {
   type PermissionOption,
   type StopReason,
 } from "./protocol.js";
+import { findAcpSelection, initialAcpSelection } from "./models.js";
 
 /** The subset of SidecarClient the bridge needs; tests inject a fake. */
 export interface SidecarLike {
@@ -240,12 +244,30 @@ export class AcpSessionBridge {
   private promptDone: ((reason: StopReason) => void) | null = null;
   private active = false;
   private disposed = false;
+  private mode: ApprovalMode;
+  private effort: Effort;
+  private model: ModelSelection;
   private readonly pendingApprovals = new Set<string>();
   private readonly emittedToolCalls = new Map<string, string>();
   private readonly answeredQuestions = new Set<string>();
 
   constructor(deps: BridgeDeps) {
     this.deps = deps;
+    this.mode = deps.options.mode;
+    this.effort = deps.options.effort;
+    this.model = initialAcpSelection(deps.config, deps.options);
+  }
+
+  get approvalMode(): ApprovalMode {
+    return this.mode;
+  }
+
+  get effortLevel(): Effort {
+    return this.effort;
+  }
+
+  get currentModelId(): string {
+    return this.model.compositeId;
   }
 
   get sessionId(): string {
@@ -313,8 +335,8 @@ export class AcpSessionBridge {
         {
           prompt: text,
           workspaceRoot: this.deps.cwd,
-          approvalMode: this.deps.options.mode,
-          reasoning: this.deps.options.effort,
+          approvalMode: this.mode,
+          reasoning: this.effort,
           attachments: [],
           selections: [],
           activePaths: [],
@@ -342,11 +364,45 @@ export class AcpSessionBridge {
 
   async setMode(modeId: string): Promise<void> {
     const client = this.requireClient();
-    const allowed = ["manual", "accept-write", "auto", "plan"];
-    if (!allowed.includes(modeId)) {
+    if (!isApprovalMode(modeId)) {
       throw new Error(`unsupported mode: ${modeId}`);
     }
     await client.call("session.setMode", { mode: modeId }, 20_000);
+    this.mode = modeId;
+  }
+
+  setEffort(effort: string): void {
+    if (!isEffort(effort)) {
+      throw new Error(`unsupported effort: ${effort}`);
+    }
+    this.effort = effort;
+  }
+
+  async setModel(modelId: string): Promise<void> {
+    if (this.active) {
+      throw new Error("Cannot switch model while a run is active");
+    }
+    const selection = findAcpSelection(this.deps.config, modelId);
+    if (!selection) {
+      throw new Error(`unsupported model: ${modelId}`);
+    }
+    const client = this.requireClient();
+    await client.call(
+      "session.setModel",
+      {
+        provider: selection.providerId,
+        model: selection.modelId,
+        api: selection.api,
+        baseUrl: selection.baseUrl,
+        apiKey: selection.apiKey,
+        ...(selection.headers
+          ? { headers: selection.headers }
+          : {}),
+        contextWindowTokens: selection.contextWindowTokens,
+      },
+      20_000,
+    );
+    this.model = selection;
   }
 
   async dispose(): Promise<void> {
@@ -612,8 +668,14 @@ export class AcpSessionBridge {
         approval.allowAlways?.kind === "mode" &&
         approval.allowAlways.mode
       ) {
+        const nextMode = approval.allowAlways.mode;
         await client
-          .call("session.setMode", { mode: approval.allowAlways.mode }, 20_000)
+          .call("session.setMode", { mode: nextMode }, 20_000)
+          .then(() => {
+            if (isApprovalMode(nextMode)) {
+              this.mode = nextMode;
+            }
+          })
           .catch(() => undefined);
       }
       await client.call(
@@ -638,4 +700,23 @@ export class AcpSessionBridge {
       resolve(reason);
     }
   }
+}
+
+function isApprovalMode(value: string): value is ApprovalMode {
+  return (
+    value === "manual" ||
+    value === "accept-write" ||
+    value === "auto" ||
+    value === "plan"
+  );
+}
+
+function isEffort(value: string): value is Effort {
+  return (
+    value === "low" ||
+    value === "medium" ||
+    value === "high" ||
+    value === "xhigh" ||
+    value === "max"
+  );
 }

@@ -4,11 +4,14 @@ import readline from "node:readline";
 import {
   packageVersion,
   requireApiKey,
+  type ApprovalMode,
   type CliOptions,
+  type Effort,
   type LingConfig,
 } from "../config.js";
 import type { JsonObject } from "../types.js";
 import { AcpSessionBridge } from "./bridge.js";
+import { acpModelEntries, initialAcpSelection } from "./models.js";
 import {
   ACP_METHODS,
   ACP_PROTOCOL_VERSION,
@@ -30,7 +33,8 @@ export async function runAcp(
   config: LingConfig,
   options: CliOptions,
 ): Promise<void> {
-  requireApiKey(config);
+  const selection = initialAcpSelection(config, options);
+  requireApiKey(config, selection);
   const server = new AcpServer(config, options);
   await server.run();
 }
@@ -184,6 +188,10 @@ class AcpServer {
         return this.runPrompt(params);
       case ACP_METHODS.setMode:
         return this.setMode(params);
+      case ACP_METHODS.setConfigOption:
+        return this.setConfigOption(params);
+      case ACP_METHODS.setModel:
+        return this.setModel(params);
       default:
         throw new Error(`method not found: ${method} (${requestId})`);
     }
@@ -208,7 +216,20 @@ class AcpServer {
     });
     await bridge.start();
     this.bridges.set(sessionId, bridge);
-    return { sessionId };
+    return {
+      sessionId,
+      configOptions: sessionConfigOptions(bridge),
+      models: {
+        currentModelId: bridge.currentModelId,
+        availableModels: acpModelEntries(this.config).map(
+          ({ modelId, name, description }) => ({
+            modelId,
+            name,
+            description,
+          }),
+        ),
+      },
+    };
   }
 
   private async runPrompt(params: unknown): Promise<unknown> {
@@ -235,6 +256,35 @@ class AcpServer {
       throw new Error(`unknown session: ${sessionId}`);
     }
     await bridge.setMode(modeId);
+    return {};
+  }
+
+  private async setConfigOption(params: unknown): Promise<unknown> {
+    const sessionId = readString(params, "sessionId") ?? "";
+    const bridge = this.bridges.get(sessionId);
+    if (!bridge) {
+      throw new Error(`unknown session: ${sessionId}`);
+    }
+    const configId = readString(params, "configId") ?? "";
+    const value = readString(params, "value") ?? "";
+    if (configId === "mode") {
+      await bridge.setMode(value);
+    } else if (configId === "effort") {
+      bridge.setEffort(value);
+    } else {
+      throw new Error(`unsupported config option: ${configId}`);
+    }
+    return { configOptions: sessionConfigOptions(bridge) };
+  }
+
+  private async setModel(params: unknown): Promise<unknown> {
+    const sessionId = readString(params, "sessionId") ?? "";
+    const bridge = this.bridges.get(sessionId);
+    if (!bridge) {
+      throw new Error(`unknown session: ${sessionId}`);
+    }
+    const modelId = readString(params, "modelId") ?? "";
+    await bridge.setModel(modelId);
     return {};
   }
 
@@ -291,6 +341,58 @@ class AcpServer {
     );
     this.bridges.clear();
   }
+}
+
+const ACP_APPROVAL_MODES: ReadonlyArray<{
+  value: ApprovalMode;
+  name: string;
+}> = [
+  { value: "manual", name: "Ask" },
+  { value: "accept-write", name: "Accept edits" },
+  { value: "auto", name: "Auto" },
+  { value: "plan", name: "Plan" },
+];
+
+function approvalModeConfigOption(mode: string): JsonObject {
+  return {
+    id: "mode",
+    name: "Permissions",
+    description: "Ling approval mode",
+    category: "mode",
+    type: "select",
+    currentValue: mode,
+    options: ACP_APPROVAL_MODES.map(({ value, name }) => ({ value, name })),
+  };
+}
+
+const ACP_EFFORTS: ReadonlyArray<{
+  value: Effort;
+  name: string;
+}> = [
+  { value: "low", name: "Low" },
+  { value: "medium", name: "Medium" },
+  { value: "high", name: "High" },
+  { value: "xhigh", name: "Extra high" },
+  { value: "max", name: "Max" },
+];
+
+function effortConfigOption(effort: string): JsonObject {
+  return {
+    id: "effort",
+    name: "Reasoning effort",
+    description: "Ling reasoning effort",
+    category: "thought_level",
+    type: "select",
+    currentValue: effort,
+    options: ACP_EFFORTS.map(({ value, name }) => ({ value, name })),
+  };
+}
+
+function sessionConfigOptions(bridge: AcpSessionBridge): JsonObject[] {
+  return [
+    approvalModeConfigOption(bridge.approvalMode),
+    effortConfigOption(bridge.effortLevel),
+  ];
 }
 
 function readElicitationFormCapability(params: unknown): boolean {

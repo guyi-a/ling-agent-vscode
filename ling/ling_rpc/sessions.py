@@ -7,7 +7,7 @@ import os
 import sys
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
@@ -53,7 +53,12 @@ from ling_agent.workspace import Workspace
 from ling_ai.stream import StreamFunction
 from ling_ai.types import Model, TextContent
 
-from .provider import resolve_embedder, resolve_model, resolve_web_client
+from .provider import (
+    resolve_embedder,
+    resolve_model,
+    resolve_model_spec,
+    resolve_web_client,
+)
 from .questions import RpcQuestionHandler
 from .ui_events import EmitUiEvent, RpcEventSink, UiEvent, snapshot_to_ui
 
@@ -562,6 +567,57 @@ class SessionService:
             await agent.set_approval_mode(mode)
         self._approval_mode = mode
         return mode
+
+    async def set_model(
+        self,
+        *,
+        provider: str,
+        model: str,
+        api: str,
+        base_url: str,
+        api_key: str,
+        headers: dict[str, str] | None = None,
+        context_window_tokens: int | None = None,
+    ) -> dict[str, str]:
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        if self._task_active():
+            raise RuntimeError(
+                "Cannot switch model while a run is active"
+            )
+        if context_window_tokens is not None and (
+            isinstance(context_window_tokens, bool)
+            or not isinstance(context_window_tokens, int)
+            or not 1024 <= context_window_tokens <= 10_000_000
+        ):
+            raise ValueError(
+                "contextWindowTokens must be between 1024 and 10000000"
+            )
+        resolved, stream_fn = resolve_model_spec(
+            provider=provider,
+            model=model,
+            api=api,
+            base_url=base_url,
+            api_key=api_key,
+            headers=headers,
+        )
+        if context_window_tokens is not None:
+            self._config = replace(
+                self._config,
+                compaction=replace(
+                    self._config.compaction,
+                    window_nominal_tokens=context_window_tokens,
+                ),
+            )
+        self._configured_model = resolved
+        self._configured_stream = stream_fn
+        if self._agent is not None:
+            self._agent.set_model(
+                resolved,
+                stream_fn,
+                context_window_tokens=context_window_tokens,
+            )
+        return {"provider": resolved.provider, "model": resolved.id}
 
     async def resolve_approval(
         self,

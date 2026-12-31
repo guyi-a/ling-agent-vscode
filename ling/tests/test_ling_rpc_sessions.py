@@ -2654,6 +2654,245 @@ class LingRpcSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("use pnpm instead", joined)
 
 
+    async def test_session_set_model_switches_runtime_model(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            events: list[dict[str, Any]] = []
+
+            async def emit(event: dict[str, Any]) -> None:
+                events.append(event)
+
+            initial = ScriptedStreams(
+                [_assistant([TextContent("initial")])]
+            )
+            replacement = ScriptedStreams(
+                [_assistant([TextContent("switched")])]
+            )
+            seen_models: list[Model] = []
+
+            def replacement_stream(model, context, options):
+                seen_models.append(model)
+                return replacement(model, context, options)
+
+            new_model = Model(
+                id="gpt-6.3-astra",
+                provider="sub2api",
+                api="openai-responses",
+                base_url="http://192.168.18.80:14000/v1",
+            )
+            service = SessionService(
+                emit,
+                model=MODEL,
+                stream_fn=initial,
+                storage_root=root / "state",
+            )
+            try:
+                await service.start("first", str(workspace))
+                await asyncio.wait_for(
+                    service.wait_for_idle(), timeout=5
+                )
+                self.assertEqual(len(initial.contexts), 1)
+                with patch(
+                    "ling_rpc.sessions.resolve_model_spec",
+                    return_value=(new_model, replacement_stream),
+                ) as resolver:
+                    result = await service.set_model(
+                        provider="sub2api",
+                        model="gpt-6.3-astra",
+                        api="openai-responses",
+                        base_url="http://192.168.18.80:14000/v1",
+                        api_key="sk-sub2api",
+                        headers={"X-Test": "yes"},
+                        context_window_tokens=1_050_000,
+                    )
+                resolver.assert_called_once_with(
+                    provider="sub2api",
+                    model="gpt-6.3-astra",
+                    api="openai-responses",
+                    base_url="http://192.168.18.80:14000/v1",
+                    api_key="sk-sub2api",
+                    headers={"X-Test": "yes"},
+                )
+                self.assertEqual(
+                    result,
+                    {"provider": "sub2api", "model": "gpt-6.3-astra"},
+                )
+                agent = service._agent
+                assert agent is not None
+                self.assertEqual(agent.model, new_model)
+                self.assertEqual(agent.subagents.model, new_model)
+                self.assertEqual(
+                    agent.config.compaction.window_nominal_tokens,
+                    1_050_000,
+                )
+                self.assertEqual(
+                    service._config.compaction.window_nominal_tokens,
+                    1_050_000,
+                )
+                await service.start("second", str(workspace))
+                await asyncio.wait_for(
+                    service.wait_for_idle(), timeout=5
+                )
+                self.assertEqual(len(initial.contexts), 1)
+                self.assertEqual(len(replacement.contexts), 1)
+                self.assertEqual(seen_models, [new_model])
+                self.assertTrue(
+                    any(
+                        event.get("type") == "message.delta"
+                        and event.get("delta") == "switched"
+                        for event in events
+                    )
+                )
+            finally:
+                await service.close()
+
+    async def test_session_set_model_rejects_active_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            events: list[dict[str, Any]] = []
+
+            async def emit(event: dict[str, Any]) -> None:
+                events.append(event)
+
+            service = SessionService(
+                emit,
+                model=MODEL,
+                stream_fn=ScriptedStreams([]),
+                storage_root=root / "state",
+            )
+            try:
+                await service.start("first", str(workspace))
+                # Replace the short scripted run with a live task so the
+                # guard is exercised deterministically.
+                await asyncio.wait_for(
+                    service.wait_for_idle(), timeout=5
+                )
+                blocking = asyncio.create_task(asyncio.sleep(30))
+                service._task = blocking
+                try:
+                    with self.assertRaisesRegex(
+                        RuntimeError, "while a run is active"
+                    ):
+                        await service.set_model(
+                            provider="sub2api",
+                            model="gpt-6.3-astra",
+                            api="openai-responses",
+                            base_url="http://192.168.18.80:14000/v1",
+                            api_key="sk-sub2api",
+                        )
+                finally:
+                    blocking.cancel()
+                    await asyncio.gather(
+                        blocking, return_exceptions=True
+                    )
+                    service._task = None
+            finally:
+                await service.close()
+
+    async def test_rpc_session_set_model_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+
+            async def emit(event: dict[str, Any]) -> None:
+                return None
+
+            service = SessionService(
+                emit,
+                model=MODEL,
+                stream_fn=ScriptedStreams([]),
+                storage_root=root / "state",
+            )
+            server = JsonRpcServer(
+                io.StringIO(), io.StringIO(), sessions=service
+            )
+            valid = {
+                "provider": "sub2api",
+                "model": "gpt-6.3-astra",
+                "api": "openai-responses",
+                "baseUrl": "http://192.168.18.80:14000/v1",
+                "apiKey": "sk-sub2api",
+                "headers": {"X-Test": "yes"},
+                "contextWindowTokens": 1_050_000,
+            }
+            try:
+                missing = await server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "session.setModel",
+                        "params": {},
+                    }
+                )
+                self.assertEqual(missing["error"]["code"], -32602)
+
+                bad_api = await server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "session.setModel",
+                        "params": {**valid, "api": "grpc"},
+                    }
+                )
+                self.assertEqual(bad_api["error"]["code"], -32602)
+
+                bad_headers = await server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "session.setModel",
+                        "params": {
+                            **valid,
+                            "headers": {"X": 1},
+                        },
+                    }
+                )
+                self.assertEqual(bad_headers["error"]["code"], -32602)
+
+                bad_context = await server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "session.setModel",
+                        "params": {
+                            **valid,
+                            "contextWindowTokens": 10,
+                        },
+                    }
+                )
+                self.assertEqual(bad_context["error"]["code"], -32602)
+
+                moved_model = Model(
+                    id="gpt-6.3-astra",
+                    provider="sub2api",
+                    api="openai-responses",
+                    base_url="http://192.168.18.80:14000/v1",
+                )
+                with patch(
+                    "ling_rpc.sessions.resolve_model_spec",
+                    return_value=(moved_model, ScriptedStreams([])),
+                ):
+                    ok = await server.handle_message(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 5,
+                            "method": "session.setModel",
+                            "params": valid,
+                        }
+                    )
+                self.assertEqual(
+                    ok["result"],
+                    {"provider": "sub2api", "model": "gpt-6.3-astra"},
+                )
+            finally:
+                await service.close()
+
+
 def rpc_messages(stream: io.StringIO) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     for line in stream.getvalue().splitlines():

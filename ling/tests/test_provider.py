@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager
 from typing import Iterator
+from unittest.mock import patch
 
 from ling_ai.types import Model
 from ling_rpc.provider import (
@@ -13,11 +14,13 @@ from ling_rpc.provider import (
     OPENAI_RESPONSES,
     resolve_embedder,
     resolve_model,
+    resolve_model_spec,
     resolve_web_client,
 )
 
 _ENV_KEYS = (
     "LING_API_KEY",
+    "LING_API_HEADERS",
     "DEEPSEEK_API_KEY",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
@@ -233,6 +236,87 @@ def test_web_client_normalizes_deepseek_anthropic_base() -> None:
         assert resolve_web_client(native) is None
 
 
+
+def test_explicit_model_spec_and_headers() -> None:
+    with patch(
+        "ling_rpc.provider.create_openai_responses_stream"
+    ) as factory:
+        factory.return_value = "responses-stream"
+        model, stream = resolve_model_spec(
+            provider="sub2api",
+            model="gpt-6.3-astra",
+            api=OPENAI_RESPONSES,
+            base_url="http://192.168.18.80:14000/v1",
+            api_key="sk-test",
+            headers={"X-Test": " yes "},
+        )
+
+    assert stream == "responses-stream"
+    assert model.id == "gpt-6.3-astra"
+    assert model.provider == "sub2api"
+    assert model.api == OPENAI_RESPONSES
+    assert model.base_url == "http://192.168.18.80:14000/v1"
+    factory.assert_called_once_with(
+        api_key="sk-test",
+        headers={"X-Test": "yes"},
+    )
+
+
+def test_env_headers_apply_to_resolved_stream() -> None:
+    with _environment(
+        LING_API_KEY="key",
+        LING_API_HEADERS='{"X-Custom": "value"}',
+    ):
+        with patch(
+            "ling_rpc.provider.create_openai_completions_stream"
+        ) as factory:
+            factory.return_value = "stream"
+            _, stream = resolve_model(None, None)
+
+    assert stream == "stream"
+    factory.assert_called_once_with(
+        api_key="key",
+        headers={"X-Custom": "value"},
+    )
+
+
+def test_invalid_env_headers_raise() -> None:
+    with _environment(LING_API_KEY="key", LING_API_HEADERS="{broken"):
+        try:
+            resolve_model(None, None)
+        except RuntimeError as exc:
+            assert "LING_API_HEADERS" in str(exc)
+        else:
+            raise AssertionError("invalid headers should raise")
+
+
+def test_explicit_model_spec_requires_key() -> None:
+    try:
+        resolve_model_spec(
+            provider="sub2api",
+            model="gpt-6.3-astra",
+            api=OPENAI_RESPONSES,
+            base_url="https://example.test/v1",
+            api_key=" ",
+        )
+    except RuntimeError as exc:
+        assert "sub2api" in str(exc)
+    else:
+        raise AssertionError("missing key should raise")
+
+
+def test_web_client_accepts_explicit_key() -> None:
+    model = Model(
+        id="gpt",
+        provider="sub2api",
+        api=OPENAI_RESPONSES,
+        base_url="https://api.deepseek.com/v1",
+    )
+    with _environment():
+        client = resolve_web_client(model, api_key="explicit-key")
+    assert client is not None
+    assert client.api_key == "explicit-key"
+
 if __name__ == "__main__":
     test_default_protocol_is_openai()
     test_anthropic_protocol_defaults()
@@ -245,4 +329,9 @@ if __name__ == "__main__":
     test_embedding_does_not_reuse_anthropic_chat_credentials()
     test_embedding_reuses_openai_chat_credentials()
     test_web_client_normalizes_deepseek_anthropic_base()
+    test_explicit_model_spec_and_headers()
+    test_env_headers_apply_to_resolved_stream()
+    test_invalid_env_headers_raise()
+    test_explicit_model_spec_requires_key()
+    test_web_client_accepts_explicit_key()
     print("all tests passed")

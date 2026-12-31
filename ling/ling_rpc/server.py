@@ -590,6 +590,69 @@ class JsonRpcServer:
             applied = await self._sessions.set_approval_mode(mode)
             return {"mode": applied.value}
 
+        if method == "session.setModel":
+            required = ("provider", "model", "api", "baseUrl", "apiKey")
+            values: dict[str, str] = {}
+            for key in required:
+                value = params.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    raise JsonRpcError(
+                        -32602,
+                        f"{key} must be a non-empty string",
+                    )
+                values[key] = value.strip()
+            api = values["api"]
+            if api not in (
+                "openai-completions",
+                "openai-responses",
+                "anthropic-messages",
+            ):
+                raise JsonRpcError(-32602, f"unsupported api: {api}")
+            raw_headers = params.get("headers")
+            headers: dict[str, str] | None = None
+            if raw_headers is not None:
+                if not isinstance(raw_headers, dict):
+                    raise JsonRpcError(
+                        -32602,
+                        "headers must be an object of strings",
+                    )
+                headers = {}
+                for raw_key, raw_value in raw_headers.items():
+                    if (
+                        not isinstance(raw_key, str)
+                        or not raw_key.strip()
+                        or not isinstance(raw_value, str)
+                        or not raw_value.strip()
+                    ):
+                        raise JsonRpcError(
+                            -32602,
+                            "headers must be an object of strings",
+                        )
+                    headers[raw_key.strip()] = raw_value.strip()
+            context_window = params.get("contextWindowTokens")
+            if context_window is not None and (
+                isinstance(context_window, bool)
+                or not isinstance(context_window, int)
+                or not 1024 <= context_window <= 10_000_000
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "contextWindowTokens must be an integer between "
+                    "1024 and 10000000",
+                )
+            try:
+                return await self._sessions.set_model(
+                    provider=values["provider"],
+                    model=values["model"],
+                    api=api,
+                    base_url=values["baseUrl"],
+                    api_key=values["apiKey"],
+                    headers=headers,
+                    context_window_tokens=context_window,
+                )
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
         if method == "session.list":
             workspace_root = params.get("workspaceRoot")
             if workspace_root is not None and (

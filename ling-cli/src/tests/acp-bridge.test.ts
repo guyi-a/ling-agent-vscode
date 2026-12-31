@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { AcpSessionBridge, type SidecarLike } from "../acp/bridge.js";
+import { acpModelEntries } from "../acp/models.js";
 import type { CliOptions, LingConfig } from "../config.js";
 import type { JsonObject, SessionSnapshot, UiEvent } from "../types.js";
 
@@ -74,6 +75,45 @@ const options: CliOptions = {
 
 const config: LingConfig = { apiKey: "test-key", model: "deepseek-flash" };
 
+const multiConfig: LingConfig = {
+  version: 2,
+  activeProviderId: "deepseek",
+  activeModelId: "deepseek-flash",
+  providers: [
+    {
+      id: "deepseek",
+      name: "DeepSeek",
+      api: "openai-completions",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "sk-deepseek",
+      models: [
+        {
+          id: "deepseek-flash",
+          label: "DeepSeek Flash",
+          contextWindowTokens: 1000000,
+          defaultEffort: "high",
+        },
+      ],
+    },
+    {
+      id: "sub2api",
+      name: "Sub2API",
+      api: "openai-responses",
+      baseUrl: "http://192.168.18.80:14000/v1",
+      apiKey: "sk-sub2api",
+      headers: { "X-Test": "yes" },
+      models: [
+        {
+          id: "gpt-6.3-astra",
+          label: "GPT-6.3 Astra",
+          contextWindowTokens: 1050000,
+          defaultEffort: "medium",
+        },
+      ],
+    },
+  ],
+};
+
 interface Harness {
   fake: FakeSidecar;
   bridge: AcpSessionBridge;
@@ -85,6 +125,7 @@ interface Harness {
 interface HarnessOptions {
   supportElicitation?: boolean;
   elicitationResponse?: unknown;
+  config?: LingConfig;
 }
 
 function harness(
@@ -101,7 +142,7 @@ function harness(
     surface: "acp",
     sessionId: "session-1",
     cwd: "/tmp/ling-acp-test",
-    config,
+    config: harnessOptions.config ?? config,
     options,
     notify: (method, params) => {
       if (method === "session/update") {
@@ -174,6 +215,53 @@ test("prompt starts a run and resolves end_turn when the sidecar goes idle", asy
   assert.equal(start?.params.prompt, "列出当前目录");
   assert.equal(start?.params.workspaceRoot, "/tmp/ling-acp-test");
   assert.equal(start?.params.approvalMode, "manual");
+});
+
+test("setMode updates the sidecar and later prompts keep the new approval mode", async () => {
+  const { fake, bridge } = harness();
+  await bridge.start();
+  await bridge.setMode("auto");
+  const pending = bridge.prompt("hi");
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("running");
+  fake.snapshot("idle");
+  assert.equal(await pending, "end_turn");
+  const modeCall = fake.calls.find((call) => call.method === "session.setMode");
+  assert.equal(modeCall?.params.mode, "auto");
+  const start = fake.calls.find((call) => call.method === "session.start");
+  assert.equal(start?.params.approvalMode, "auto");
+  assert.equal(options.mode, "manual");
+});
+
+test("setMode rejects modes the sidecar does not accept", async () => {
+  const { fake, bridge } = harness();
+  await bridge.start();
+  await assert.rejects(() => bridge.setMode("bypass"), /unsupported mode/);
+  assert.equal(
+    fake.calls.some((call) => call.method === "session.setMode"),
+    false,
+  );
+});
+
+test("setEffort updates reasoning for later prompts", async () => {
+  const { fake, bridge } = harness();
+  await bridge.start();
+  bridge.setEffort("medium");
+  const pending = bridge.prompt("hi");
+  await new Promise((resolve) => setImmediate(resolve));
+  fake.snapshot("running");
+  fake.snapshot("idle");
+  assert.equal(await pending, "end_turn");
+  const start = fake.calls.find((call) => call.method === "session.start");
+  assert.equal(start?.params.reasoning, "medium");
+  assert.equal(options.effort, "low");
+});
+
+test("setEffort rejects efforts the sidecar does not accept", async () => {
+  const { bridge } = harness();
+  await bridge.start();
+  assert.throws(() => bridge.setEffort("turbo"), /unsupported effort/);
+  assert.equal(bridge.effortLevel, "low");
 });
 
 test("streams assistant text as agent_message_chunk updates", async () => {
@@ -369,4 +457,105 @@ test("cancels ask_user when the person dismisses the form", async () => {
   await pending;
   const answer = fake.calls.find((call) => call.method === "question.answer");
   assert.equal(answer?.params.cancelled, true);
+});
+
+test("ACP model catalog exposes composite provider/model IDs", () => {
+  const entries = acpModelEntries(multiConfig);
+  assert.deepEqual(
+    entries.map((entry) => entry.modelId),
+    ["deepseek/deepseek-flash", "sub2api/gpt-6.3-astra"],
+  );
+  assert.equal(entries[0].name, "DeepSeek Flash");
+  assert.equal(entries[0].description, "DeepSeek");
+  assert.equal(entries[1].name, "GPT-6.3 Astra");
+  assert.equal(entries[1].description, "Sub2API");
+});
+
+test("ACP model catalog disambiguates duplicate model labels", () => {
+  const entries = acpModelEntries({
+    version: 2,
+    activeProviderId: "a",
+    activeModelId: "shared",
+    providers: [
+      {
+        id: "a",
+        name: "Provider A",
+        api: "openai-completions",
+        baseUrl: "https://a.test/v1",
+        apiKey: "key-a",
+        models: [{ id: "shared", label: "Shared" }],
+      },
+      {
+        id: "b",
+        name: "Provider B",
+        api: "openai-responses",
+        baseUrl: "https://b.test/v1",
+        apiKey: "key-b",
+        models: [{ id: "shared", label: "Shared" }],
+      },
+    ],
+  });
+  assert.deepEqual(
+    entries.map((entry) => entry.name),
+    ["Shared (Provider A)", "Shared (Provider B)"],
+  );
+});
+
+test("setModel switches provider through sidecar session.setModel", async () => {
+  const { fake, bridge } = harness(undefined, {
+    config: multiConfig,
+  });
+  await bridge.start();
+  assert.equal(bridge.currentModelId, "deepseek/deepseek-flash");
+  await bridge.setModel("sub2api/gpt-6.3-astra");
+  assert.equal(bridge.currentModelId, "sub2api/gpt-6.3-astra");
+  const call = fake.calls.find(
+    (entry) => entry.method === "session.setModel",
+  );
+  assert.equal(call?.params.provider, "sub2api");
+  assert.equal(call?.params.model, "gpt-6.3-astra");
+  assert.equal(call?.params.api, "openai-responses");
+  assert.equal(
+    call?.params.baseUrl,
+    "http://192.168.18.80:14000/v1",
+  );
+  assert.equal(call?.params.apiKey, "sk-sub2api");
+  assert.deepEqual(call?.params.headers, { "X-Test": "yes" });
+  assert.equal(call?.params.contextWindowTokens, 1050000);
+});
+
+test("setModel rejects unknown models without calling the sidecar", async () => {
+  const { fake, bridge } = harness(undefined, {
+    config: multiConfig,
+  });
+  await bridge.start();
+  await assert.rejects(
+    () => bridge.setModel("missing/model"),
+    /unsupported model/,
+  );
+  assert.equal(
+    fake.calls.some((entry) => entry.method === "session.setModel"),
+    false,
+  );
+  assert.equal(bridge.currentModelId, "deepseek/deepseek-flash");
+});
+
+test("setModel rejects switching while a prompt is active", async () => {
+  const { fake, bridge } = harness(undefined, {
+    config: multiConfig,
+  });
+  await bridge.start();
+  const pending = bridge.prompt("hi");
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(
+    () => bridge.setModel("sub2api/gpt-6.3-astra"),
+    /while a run is active/,
+  );
+  fake.snapshot("idle");
+  assert.equal(await pending, "end_turn");
+  assert.equal(
+    fake.calls.some((entry) => entry.method === "session.setModel"),
+    false,
+  );
+  assert.equal(bridge.currentModelId, "deepseek/deepseek-flash");
 });

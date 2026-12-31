@@ -6,14 +6,21 @@ import test from "node:test";
 
 import {
   buildSidecarEnv,
+  findModelSelection,
   loadConfig,
   loadConfigIfExists,
+  modelCatalog,
   readConfigRecord,
   requireApiKey,
+  resolveModelSelection,
   resolveSidecar,
   writeConfigRecord,
   type CliOptions,
 } from "../config.js";
+import {
+  buildConfigRecord,
+  configValues,
+} from "../settings.js";
 
 function options(overrides: Partial<CliOptions> = {}): CliOptions {
   return {
@@ -188,4 +195,177 @@ test("sets an explicit storage root and resolves an explicit sidecar", () => {
     }
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("normalizes v2 providers and resolves active model env", () => {
+  const root = tempDir();
+  const configPath = path.join(root, "config.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({
+      version: 2,
+      activeProviderId: "deepseek",
+      activeModelId: "deepseek-flash",
+      providers: [
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          api: "openai-completions",
+          baseUrl: "https://api.deepseek.com/v1/",
+          apiKey: "sk-deepseek",
+          models: [
+            {
+              id: "deepseek-flash",
+              label: "DeepSeek Flash",
+              contextWindowTokens: 1000000,
+              defaultEffort: "high",
+            },
+          ],
+        },
+        {
+          id: "sub2api",
+          name: "Sub2API",
+          api: "openai-responses",
+          baseUrl: "http://192.168.18.80:14000/v1/",
+          apiKey: "sk-sub2api",
+          headers: { "X-Test": "yes" },
+          models: [
+            {
+              id: "gpt-6.3-astra",
+              label: "GPT-6.3 Astra",
+              contextWindowTokens: 1050000,
+              defaultEffort: "medium",
+              supportsVision: true,
+            },
+          ],
+        },
+      ],
+      effort: "low",
+      contextWindowTokens: 900000,
+    }),
+    "utf8",
+  );
+  try {
+    const config = loadConfig(configPath);
+    assert.equal(config.activeProviderId, "deepseek");
+    assert.equal(config.providers?.length, 2);
+    assert.equal(
+      config.providers?.[0].baseUrl,
+      "https://api.deepseek.com/v1",
+    );
+    assert.equal(
+      config.providers?.[1].baseUrl,
+      "http://192.168.18.80:14000/v1",
+    );
+
+    const active = buildSidecarEnv(
+      config,
+      options({ effort: "high" }),
+    );
+    assert.equal(active.LING_PROVIDER, "deepseek");
+    assert.equal(active.LING_MODEL, "deepseek-flash");
+    assert.equal(active.LING_API_KEY, "sk-deepseek");
+    assert.equal(active.LING_API_PROTOCOL, "openai-completions");
+    assert.equal(active.LING_API_BASE_URL, "https://api.deepseek.com/v1");
+    assert.equal(active.LING_CONTEXT_WINDOW_TOKENS, "1000000");
+    assert.equal(active.LING_API_HEADERS, undefined);
+
+    const switched = buildSidecarEnv(
+      config,
+      options({
+        provider: "sub2api",
+        effort: "medium",
+      }),
+    );
+    assert.equal(switched.LING_PROVIDER, "sub2api");
+    assert.equal(switched.LING_MODEL, "gpt-6.3-astra");
+    assert.equal(switched.LING_API_KEY, "sk-sub2api");
+    assert.equal(switched.LING_API_PROTOCOL, "openai-responses");
+    assert.equal(
+      switched.LING_API_BASE_URL,
+      "http://192.168.18.80:14000/v1",
+    );
+    assert.equal(switched.LING_CONTEXT_WINDOW_TOKENS, "1050000");
+    assert.equal(switched.LING_API_HEADERS, '{"X-Test":"yes"}');
+
+    const composite = resolveModelSelection(config, {
+      model: "sub2api/gpt-6.3-astra",
+      effortExplicit: false,
+    });
+    assert.equal(composite.providerId, "sub2api");
+    assert.equal(composite.modelId, "gpt-6.3-astra");
+    assert.equal(composite.compositeId, "sub2api/gpt-6.3-astra");
+    assert.equal(composite.effort, "medium");
+    assert.equal(composite.contextWindowTokens, 1050000);
+
+    const catalog = modelCatalog(config);
+    assert.deepEqual(
+      catalog.map((entry) => entry.compositeId),
+      ["deepseek/deepseek-flash", "sub2api/gpt-6.3-astra"],
+    );
+    assert.equal(
+      findModelSelection(config, "sub2api/gpt-6.3-astra")?.apiKey,
+      "sk-sub2api",
+    );
+    assert.throws(
+      () => resolveModelSelection(config, { provider: "missing" }),
+      /Unknown provider/,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("TUI config editor updates the active provider and keeps other providers", () => {
+  const original = {
+    version: 2,
+    activeProviderId: "deepseek",
+    activeModelId: "deepseek-flash",
+    providers: [
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        api: "openai-completions",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "sk-deepseek",
+        models: [{ id: "deepseek-flash", label: "DeepSeek Flash" }],
+      },
+      {
+        id: "sub2api",
+        name: "Sub2API",
+        api: "openai-responses",
+        baseUrl: "http://192.168.18.80:14000/v1",
+        apiKey: "sk-sub2api",
+        models: [{ id: "gpt-6.3-astra" }],
+      },
+    ],
+    effort: "high",
+    contextWindowTokens: 1000000,
+  };
+  const values = configValues(original);
+  assert.equal(values.apiKey, "sk-deepseek");
+  assert.equal(values.model, "deepseek-flash");
+  const next = buildConfigRecord(original, {
+    ...values,
+    model: "deepseek-chat",
+    api: "openai-responses",
+    apiKey: "sk-updated",
+  });
+  assert.equal(next.version, 2);
+  assert.equal(next.activeModelId, "deepseek-chat");
+  const providers = next.providers as Array<{
+    id: string;
+    api: string;
+    apiKey: string;
+    models: Array<{ id: string }>;
+  }>;
+  assert.equal(providers.length, 2);
+  assert.equal(providers[0].api, "openai-responses");
+  assert.equal(providers[0].apiKey, "sk-updated");
+  assert.equal(
+    providers[0].models.some((model) => model.id === "deepseek-chat"),
+    true,
+  );
+  assert.equal(providers[1].apiKey, "sk-sub2api");
+  assert.equal(providers[1].api, "openai-responses");
 });

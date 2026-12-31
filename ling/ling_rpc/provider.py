@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from dataclasses import replace
@@ -34,6 +35,43 @@ _ANTHROPIC_DEFAULT_MODEL = "deepseek-flash"
 _ANTHROPIC_DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic"
 
 _logged_anthropic = False
+
+
+def resolve_model_spec(
+    *,
+    provider: str,
+    model: str,
+    api: str,
+    base_url: str,
+    api_key: str,
+    headers: dict[str, str] | None = None,
+) -> tuple[Model, StreamFunction]:
+    """Resolve an explicit provider/model spec for session-level switching."""
+    protocol = _api_protocol_for(api)
+    resolved_model = model.strip()
+    resolved_provider = provider.strip()
+    resolved_base_url = base_url.strip() or _default_base_url(protocol)
+    resolved_key = api_key.strip()
+    if not resolved_model:
+        raise RuntimeError("model must not be empty")
+    if not resolved_provider:
+        raise RuntimeError("provider must not be empty")
+    if not resolved_key:
+        raise RuntimeError(
+            f"Missing API key for provider {resolved_provider!r}."
+        )
+    resolved = Model(
+        id=resolved_model,
+        provider=resolved_provider,
+        api=protocol,
+        name=resolved_model,
+        base_url=resolved_base_url,
+    )
+    return resolved, _create_stream(
+        protocol,
+        resolved_key,
+        _normalize_headers(headers),
+    )
 
 
 def resolve_model(
@@ -79,12 +117,56 @@ def resolve_model(
         ),
     )
 
+    headers = _env_headers()
     if protocol == ANTHROPIC_MESSAGES:
         _log_anthropic_protocol()
-        return resolved, create_anthropic_messages_stream(api_key=api_key)
+    return resolved, _create_stream(protocol, api_key, headers)
+
+
+def _create_stream(
+    protocol: str,
+    api_key: str,
+    headers: dict[str, str] | None,
+) -> StreamFunction:
+    if protocol == ANTHROPIC_MESSAGES:
+        return create_anthropic_messages_stream(
+            api_key=api_key,
+            headers=headers,
+        )
     if protocol == OPENAI_RESPONSES:
-        return resolved, create_openai_responses_stream(api_key=api_key)
-    return resolved, create_openai_completions_stream(api_key=api_key)
+        return create_openai_responses_stream(
+            api_key=api_key,
+            headers=headers,
+        )
+    return create_openai_completions_stream(
+        api_key=api_key,
+        headers=headers,
+    )
+
+
+def _env_headers() -> dict[str, str] | None:
+    raw = os.environ.get("LING_API_HEADERS", "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("LING_API_HEADERS must be valid JSON") from exc
+    return _normalize_headers(parsed)
+
+
+def _normalize_headers(value: object) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    headers: dict[str, str] = {}
+    for raw_key, raw_value in value.items():
+        if not isinstance(raw_key, str) or not isinstance(raw_value, str):
+            continue
+        key = raw_key.strip()
+        text = raw_value.strip()
+        if key and text:
+            headers[key] = text
+    return headers or None
 
 
 def resolve_embedder() -> OpenAIEmbedder | None:
@@ -120,11 +202,14 @@ def resolve_embedder() -> OpenAIEmbedder | None:
     )
 
 
-def resolve_web_client(model: Model) -> WebClient | None:
+def resolve_web_client(
+    model: Model,
+    api_key: str | None = None,
+) -> WebClient | None:
     """Build the DeepSeek web client without affecting other providers."""
     protocol = _api_protocol(model)
-    api_key = _chat_api_key(protocol)
-    if not api_key:
+    key = (api_key or "").strip() or _chat_api_key(protocol)
+    if not key:
         return None
 
     configured = _env_value("LING_WEB_BASE_URL", "")
@@ -140,7 +225,7 @@ def resolve_web_client(model: Model) -> WebClient | None:
         DEFAULT_WEB_TIMEOUT_SECONDS,
     )
     return WebClient(
-        api_key=api_key,
+        api_key=key,
         base_url=base_url or DEFAULT_WEB_BASE_URL,
         timeout_seconds=timeout,
     )
@@ -153,6 +238,11 @@ def _api_protocol(model: Model | None = None) -> str:
         else os.environ.get("LING_API_PROTOCOL", "")
     ).strip()
     value = value or OPENAI_COMPLETIONS
+    return _api_protocol_for(value)
+
+
+def _api_protocol_for(value: str) -> str:
+    value = value.strip()
     if value not in _SUPPORTED_PROTOCOLS:
         raise RuntimeError(
             f"Unsupported LING_API_PROTOCOL: {value!r}. "
@@ -231,4 +321,9 @@ def _positive_float_env(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
-__all__ = ["resolve_embedder", "resolve_model", "resolve_web_client"]
+__all__ = [
+    "resolve_embedder",
+    "resolve_model",
+    "resolve_model_spec",
+    "resolve_web_client",
+]

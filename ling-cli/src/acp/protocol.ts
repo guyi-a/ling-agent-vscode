@@ -76,6 +76,8 @@ export const ACP_METHODS = {
   prompt: "session/prompt",
   cancel: "session/cancel",
   setMode: "session/set_mode",
+  setConfigOption: "session/set_config_option",
+  setModel: "session/set_model",
   update: "session/update",
   requestPermission: "session/request_permission",
   /** Client method: an ACP form question the person answers in the client UI. */

@@ -6,14 +6,17 @@ import {
   defaultConfigPath,
   loadConfig,
   loadConfigIfExists,
+  normalizeConfig,
   packageRoot,
   packageVersion,
+  resolveModelSelection,
   resolveSidecar,
   requireApiKey,
   type ApiProtocol,
   type ApprovalMode,
   type CliOptions,
   type Effort,
+  type ModelSelection,
 } from "./config.js";
 import { SidecarClient } from "./rpc.js";
 import { parseArgs, USAGE, type ParsedArgs } from "./args.js";
@@ -39,11 +42,37 @@ function readVersion(): string {
   return packageVersion();
 }
 
-function makeRedactor(secret: string): (text: string) => string {
-  if (!secret) {
-    return (text) => text;
-  }
-  return (text) => text.split(secret).join("<redacted>");
+function makeConfigRedactor(
+  config: ReturnType<typeof loadConfig>,
+): (text: string) => string {
+  const secrets = [
+    config.apiKey,
+    ...(config.providers ?? []).map((provider) => provider.apiKey),
+  ]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .filter((value) => value.length > 0)
+    .sort((left, right) => right.length - left.length);
+  return (text) => {
+    let result = text;
+    for (const secret of secrets) {
+      result = result.split(secret).join("<redacted>");
+    }
+    return result;
+  };
+}
+
+function selectionFor(
+  config: ReturnType<typeof loadConfig>,
+  options: CliOptions,
+): ModelSelection {
+  return resolveModelSelection(normalizeConfig(config), {
+    provider: options.provider,
+    model: options.model,
+    baseUrl: options.baseUrl,
+    api: options.api,
+    effort: options.effort,
+    effortExplicit: true,
+  });
 }
 
 function buildOptions(
@@ -56,17 +85,25 @@ function buildOptions(
       ["manual", "accept-write", "auto", "plan"],
       "mode",
     ) ?? "manual";
-  const effort =
-    parseChoice<Effort>(
-      parsed.effort ?? config.effort,
-      ["low", "medium", "high", "xhigh", "max"],
-      "effort",
-    ) ?? "high";
+  const explicitEffort = parseChoice<Effort>(
+    parsed.effort,
+    ["low", "medium", "high", "xhigh", "max"],
+    "effort",
+  );
   const api = parseChoice<ApiProtocol>(
-    parsed.api ?? config.api,
-    ["openai-completions", "anthropic-messages"],
+    parsed.api,
+    ["openai-completions", "openai-responses", "anthropic-messages"],
     "api protocol",
   );
+  const normalized = normalizeConfig(config as Record<string, unknown>);
+  const selection = resolveModelSelection(normalized, {
+    provider: parsed.provider,
+    model: parsed.model,
+    baseUrl: parsed.baseUrl,
+    api,
+    effort: explicitEffort,
+    effortExplicit: explicitEffort !== undefined,
+  });
   const workspace = path.resolve(parsed.workspace ?? process.cwd());
   if (!fs.existsSync(workspace)) {
     throw new Error(`Workspace does not exist: ${workspace}`);
@@ -77,8 +114,9 @@ function buildOptions(
   return {
     workspace,
     mode,
+    provider: parsed.provider,
     model: parsed.model,
-    effort,
+    effort: selection.effort,
     api,
     baseUrl: parsed.baseUrl,
     storageRoot: parsed.storageRoot,
@@ -97,14 +135,15 @@ async function runCheck(
   config: ReturnType<typeof loadConfig>,
   options: CliOptions,
 ): Promise<void> {
-  const apiKey = requireApiKey(config);
+  const selection = selectionFor(config, options);
+  requireApiKey(config, selection);
   const launch = resolveSidecar(options);
   const env = buildSidecarEnv(config, options);
   const client = new SidecarClient({
     launch,
     env,
     debugLog: options.debugLog,
-    redact: makeRedactor(apiKey),
+    redact: makeConfigRedactor(config),
   });
   try {
     await client.start();
@@ -141,9 +180,11 @@ async function runCheck(
       },
       config: {
         path: defaultConfigPath(),
-        model: options.model ?? config.model ?? null,
-        api: options.api ?? config.api ?? null,
-        baseUrl: options.baseUrl ?? config.baseUrl ?? null,
+        provider: selection.providerId,
+        model: selection.modelId,
+        api: selection.api,
+        baseUrl: selection.baseUrl,
+        contextWindowTokens: selection.contextWindowTokens,
       },
       protocolVersion: initialized.protocolVersion,
       serverInfo: initialized.serverInfo,
@@ -226,7 +267,7 @@ async function main(): Promise<void> {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const redacted = makeRedactor(String(config.apiKey ?? ""))(message);
+    const redacted = makeConfigRedactor(config)(message);
     process.stderr.write(`ling: ${redacted}\n`);
     process.exitCode = 1;
   }

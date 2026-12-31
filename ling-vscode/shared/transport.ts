@@ -17,6 +17,8 @@ import type {
   MemoryStatus,
   McpIssue,
   McpServerStatus,
+  ProviderModelView,
+  ProviderView,
   QueuedMessage,
   QuestionRequest,
   RunPhase,
@@ -96,6 +98,9 @@ export type WebviewToHostMessage =
     }
   | {
       type: "settings.save";
+      activeProviderId?: string;
+      activeModelId?: string;
+      providers?: ProviderView[];
       apiKey: string;
       model: string;
       baseUrl: string;
@@ -417,6 +422,13 @@ export function isWebviewToHostMessage(
         typeof value.model === "string" &&
         typeof value.baseUrl === "string" &&
         (value.api === undefined || isApiProtocol(value.api)) &&
+        (value.activeProviderId === undefined ||
+          typeof value.activeProviderId === "string") &&
+        (value.activeModelId === undefined ||
+          typeof value.activeModelId === "string") &&
+        (value.providers === undefined ||
+          (Array.isArray(value.providers) &&
+            value.providers.every(isProviderView))) &&
         isEffortLevel(value.effort) &&
         isDiffView(value.diffView) &&
         isPositiveInteger(value.maxSteps) &&
@@ -673,9 +685,55 @@ function isIndexBuildStats(value: unknown): value is IndexBuildStats {
   );
 }
 
+function isProviderModelView(
+  value: unknown,
+): value is ProviderModelView {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    (value.label === undefined || typeof value.label === "string") &&
+    (value.contextWindowTokens === undefined ||
+      isPositiveInteger(value.contextWindowTokens)) &&
+    (value.defaultEffort === undefined ||
+      isEffortLevel(value.defaultEffort)) &&
+    (value.supportsVision === undefined ||
+      typeof value.supportsVision === "boolean")
+  );
+}
+
+function isProviderView(value: unknown): value is ProviderView {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.name === "string" &&
+    isApiProtocol(value.api) &&
+    typeof value.baseUrl === "string" &&
+    typeof value.apiKey === "string" &&
+    (value.headers === undefined ||
+      (isRecord(value.headers) &&
+        Object.values(value.headers).every(
+          (entry) => typeof entry === "string",
+        ))) &&
+    Array.isArray(value.models) &&
+    value.models.length > 0 &&
+    value.models.every(isProviderModelView)
+  );
+}
+
 function isSettingsView(value: unknown): value is SettingsView {
   return (
     isRecord(value) &&
+    typeof value.activeProviderId === "string" &&
+    typeof value.activeModelId === "string" &&
+    Array.isArray(value.providers) &&
+    value.providers.length > 0 &&
+    value.providers.every(isProviderView) &&
     typeof value.apiKey === "string" &&
     typeof value.model === "string" &&
     typeof value.baseUrl === "string" &&

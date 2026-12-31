@@ -8,9 +8,10 @@ Options:
   -w, --workspace PATH     Workspace to open (default: current directory)
       --resume, --continue Open the most recent session in this workspace
       --mode MODE          manual | accept-write | auto | plan
-      --model NAME         Override the configured model
+      --provider ID        Override the configured provider
+      --model NAME         Override the configured model (or provider/model)
       --effort LEVEL       low | medium | high | xhigh | max
-      --api PROTOCOL       openai-completions | anthropic-messages
+      --api PROTOCOL       openai-completions | openai-responses | anthropic-messages
       --base-url URL       Override the configured API base URL
       --storage-root PATH  Use a separate Ling state root (debug only)
       --debug-log PATH     Write sanitized NDJSON diagnostics
@@ -27,6 +28,7 @@ to verify the sidecar and configuration without calling the model.`;
 export interface ParsedArgs {
   workspace?: string;
   mode?: string;
+  provider?: string;
   model?: string;
   effort?: string;
   api?: string;
@@ -71,6 +73,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
         break;
       case "--mode":
         parsed.mode = value();
+        break;
+      case "--provider":
+        parsed.provider = value();
         break;
       case "--model":
         parsed.model = value();

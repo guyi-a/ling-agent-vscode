@@ -36,10 +36,12 @@ export interface SidecarExitInfo {
 }
 
 export interface SidecarSettings {
+  provider?: string;
   apiKey?: string;
   model?: string;
   baseUrl?: string;
   api?: ApiProtocol;
+  headers?: Record<string, string>;
   maxSteps?: number;
   maxParallelTools?: number;
   commandTimeoutSeconds?: number;
@@ -120,6 +122,7 @@ export function buildSidecarEnv(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   delete env.LING_API_KEY;
+  delete env.LING_API_HEADERS;
   delete env.DEEPSEEK_API_KEY;
   delete env.OPENAI_API_KEY;
   delete env.LING_MODEL;
@@ -149,6 +152,9 @@ export function buildSidecarEnv(
   env.PYTHONIOENCODING = "utf-8";
   env.PYTHONUNBUFFERED = "1";
   env.PYTHONUTF8 = "1";
+  if (settings.provider) {
+    env.LING_PROVIDER = settings.provider;
+  }
   if (settings.apiKey) {
     env.LING_API_KEY = settings.apiKey;
   }
@@ -160,6 +166,9 @@ export function buildSidecarEnv(
   }
   if (settings.api) {
     env.LING_API_PROTOCOL = settings.api;
+  }
+  if (settings.headers && Object.keys(settings.headers).length > 0) {
+    env.LING_API_HEADERS = JSON.stringify(settings.headers);
   }
   if (skillsRoot) {
     env.LING_SKILLS_ROOT = skillsRoot;
@@ -279,10 +288,12 @@ export class SidecarClient {
   constructor(private readonly options: SidecarClientOptions) {
     this.onExit = options.onExit;
     this.settings = {
+      provider: options.provider,
       apiKey: options.apiKey,
       model: options.model,
       baseUrl: options.baseUrl,
       api: options.api,
+      headers: options.headers,
       maxSteps: options.maxSteps,
       maxParallelTools: options.maxParallelTools,
       commandTimeoutSeconds: options.commandTimeoutSeconds,
