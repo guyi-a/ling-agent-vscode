@@ -326,7 +326,11 @@ def test_default_global_memory_uses_shared_agents_directory() -> None:
         home = Path(temp)
         with patch.dict(
             os.environ,
-            {"HOME": temp, "LING_GLOBAL_MEMORY_ROOT": ""},
+            {
+                "HOME": temp,
+                "USERPROFILE": temp,
+                "LING_GLOBAL_MEMORY_ROOT": "",
+            },
         ):
             assert memory_module.default_global_memory_root() == (
                 home / ".agents" / "memory"
@@ -352,7 +356,11 @@ def test_legacy_global_memory_is_copied_to_shared_directory() -> None:
             patch.object(memory_module.sys, "platform", "darwin"),
             patch.dict(
                 os.environ,
-                {"HOME": temp, "LING_GLOBAL_MEMORY_ROOT": ""},
+                {
+                    "HOME": temp,
+                    "USERPROFILE": temp,
+                    "LING_GLOBAL_MEMORY_ROOT": "",
+                },
             ),
         ):
             global_root = memory_module.default_global_memory_root()
@@ -391,7 +399,11 @@ def test_existing_shared_global_memory_wins_over_legacy() -> None:
             patch.object(memory_module.sys, "platform", "darwin"),
             patch.dict(
                 os.environ,
-                {"HOME": temp, "LING_GLOBAL_MEMORY_ROOT": ""},
+                {
+                    "HOME": temp,
+                    "USERPROFILE": temp,
+                    "LING_GLOBAL_MEMORY_ROOT": "",
+                },
             ),
         ):
             result = load_memories(
@@ -428,7 +440,11 @@ def test_legacy_global_memory_migration_failure_is_diagnostic() -> None:
             ),
             patch.dict(
                 os.environ,
-                {"HOME": temp, "LING_GLOBAL_MEMORY_ROOT": ""},
+                {
+                    "HOME": temp,
+                    "USERPROFILE": temp,
+                    "LING_GLOBAL_MEMORY_ROOT": "",
+                },
             ),
         ):
             result = load_memories(
@@ -461,7 +477,11 @@ def test_migrated_global_memory_works_in_prompt_and_tools() -> None:
             patch.object(memory_module.sys, "platform", "darwin"),
             patch.dict(
                 os.environ,
-                {"HOME": temp, "LING_GLOBAL_MEMORY_ROOT": ""},
+                {
+                    "HOME": temp,
+                    "USERPROFILE": temp,
+                    "LING_GLOBAL_MEMORY_ROOT": "",
+                },
             ),
         ):
             global_root = memory_module.default_global_memory_root()

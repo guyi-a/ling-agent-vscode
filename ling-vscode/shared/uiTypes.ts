@@ -516,7 +516,6 @@ export interface SettingsView {
   api: ApiProtocol;
   effort: EffortLevel;
   diffView: DiffView;
-  maxSteps: number;
   maxParallelTools: number;
   commandTimeoutSeconds: number;
   approvalTimeoutSeconds: number;

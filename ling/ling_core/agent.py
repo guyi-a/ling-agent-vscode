@@ -57,11 +57,11 @@ class Agent:
         tools: Iterable[AgentTool] = (),
         hooks: HookRegistry | None = None,
         options: StreamOptions | None = None,
-        max_steps: int = 50,
+        max_steps: int | None = None,
         max_parallel_tools: int = 1,
         prepare_context: PrepareContext | None = None,
     ) -> None:
-        if max_steps < 1:
+        if max_steps is not None and max_steps < 1:
             raise ValueError("max_steps must be at least 1")
         if max_parallel_tools < 1:
             raise ValueError("max_parallel_tools must be at least 1")
@@ -90,7 +90,9 @@ class Agent:
             self.context.messages.append(await self._resolve_prompt(prompt))
 
         last_message: AssistantMessage | None = None
-        for step in range(1, self.max_steps + 1):
+        step = 0
+        while self.max_steps is None or step < self.max_steps:
+            step += 1
             if self._is_cancelled():
                 return self._append_aborted_message()
 
@@ -174,8 +176,10 @@ class Agent:
             if self._is_cancelled():
                 return self._mark_aborted(last_message)
 
-        assert last_message is not None
-        raise AgentLoopLimitError(self.max_steps, last_message)
+        if self.max_steps is not None:
+            assert last_message is not None
+            raise AgentLoopLimitError(self.max_steps, last_message)
+        raise RuntimeError("Agent loop exited unexpectedly")
 
     async def _execute_tool_calls_parallel(
         self,
@@ -293,15 +297,16 @@ class Agent:
         except AgentFatalError:
             raise
         except Exception as exc:
-            return self._error_tool_result(
-                call,
-                f"Error: PreToolUse hook failed: {exc}",
-            )
+            message = f"Error: PreToolUse hook failed: {exc}"
+            await self._notify_blocked_tool(call, context, message)
+            return self._error_tool_result(call, message)
 
         for decision in pre_decisions:
             if not decision.allowed:
                 reason = decision.reason or "Tool execution denied"
-                return self._error_tool_result(call, f"Error: {reason}")
+                message = f"Error: {reason}"
+                await self._notify_blocked_tool(call, context, message)
+                return self._error_tool_result(call, message)
 
         execution = await self.tools.execute_raw(call, context)
         try:
@@ -326,6 +331,28 @@ class Agent:
                 execution.output = decision.output
 
         return self.tools.to_result(call, execution)
+
+    async def _notify_blocked_tool(
+        self,
+        call: ToolCall,
+        context: ToolContext,
+        message: str,
+    ) -> None:
+        """Let observers settle a pre-tool denial without running post hooks' rewrites."""
+        try:
+            await self.hooks.dispatch(
+                PostToolUse(
+                    call=call,
+                    output=message,
+                    context=context,
+                    is_error=True,
+                    blocked=True,
+                )
+            )
+        except AgentFatalError:
+            raise
+        except Exception:
+            pass
 
     @staticmethod
     def _error_tool_result(call: ToolCall, message: str) -> ToolResultMessage:

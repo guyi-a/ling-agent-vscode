@@ -70,9 +70,9 @@ class HarnessConfig:
     approval_timeout_seconds: float = 120.0
     prompt_max_chars: int = 100_000
     storage_root: Path | None = None
-    agent_max_steps: int = 50
+    agent_max_steps: int | None = None
     agent_max_parallel_tools: int = 4
-    subagent_max_steps: int = 30
+    subagent_max_steps: int | None = None
     subagent_max_summary_chars: int = 8_000
     background_task_concurrency: int = 3
     background_task_notify_debounce_ms: int = 150
@@ -105,9 +105,7 @@ class HarnessConfig:
             "max_document_text_chars": self.max_document_text_chars,
             "max_document_xml_bytes": self.max_document_xml_bytes,
             "prompt_max_chars": self.prompt_max_chars,
-            "agent_max_steps": self.agent_max_steps,
             "agent_max_parallel_tools": self.agent_max_parallel_tools,
-            "subagent_max_steps": self.subagent_max_steps,
             "subagent_max_summary_chars": self.subagent_max_summary_chars,
             "background_task_concurrency": self.background_task_concurrency,
             "background_task_notify_debounce_ms": (
@@ -122,6 +120,12 @@ class HarnessConfig:
         }
         for name, value in positive_ints.items():
             if value < 1:
+                raise ValueError(f"{name} must be at least 1")
+        for name, value in (
+            ("agent_max_steps", self.agent_max_steps),
+            ("subagent_max_steps", self.subagent_max_steps),
+        ):
+            if value is not None and value < 1:
                 raise ValueError(f"{name} must be at least 1")
 
         if self.command_timeout_seconds <= 0:

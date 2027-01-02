@@ -180,7 +180,7 @@ def test_workspace_extra_write_roots_are_strictly_bounded() -> None:
         target = scratch / "diagram.html"
         output = workspace.write_text(str(target), "<html>one</html>")
         assert target.read_text(encoding="utf-8") == "<html>one</html>"
-        assert str(target) in output
+        assert target.resolve().as_posix() in output
 
         edited = workspace.replace_text(
             str(target),
@@ -188,7 +188,7 @@ def test_workspace_extra_write_roots_are_strictly_bounded() -> None:
             "two",
         )
         assert target.read_text(encoding="utf-8") == "<html>two</html>"
-        assert str(target) in edited
+        assert target.resolve().as_posix() in edited
 
         outside_target = outside / "escape.html"
         with pytest.raises(WorkspacePathError):

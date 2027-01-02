@@ -147,7 +147,6 @@ class _QueuedPrompt:
     selections: tuple[UserSelection, ...]
     active_paths: tuple[str, ...]
     approval_mode: ApprovalMode
-    plan_mode: bool = False
     reasoning: str | None = None
     display_text: str | None = None
     kind: str = "prompt"
@@ -275,7 +274,6 @@ class SessionService:
         self._session_id: str | None = None
         self._pending_session_id: str | None = None
         self._approval_mode = ApprovalMode.MANUAL
-        self._plan_mode = False
         self._recovery_lock = asyncio.Lock()
         self._recovery_done = False
         self._closed = False
@@ -424,7 +422,6 @@ class SessionService:
             selections=(),
             active_paths=(),
             approval_mode=self._approval_mode,
-            plan_mode=self._plan_mode,
             kind="background",
             tasks=notices,
             task_ids=tuple(task.id for task in tasks),
@@ -535,7 +532,6 @@ class SessionService:
                         approval_mode=(
                             approval_mode or self._approval_mode
                         ),
-                        plan_mode=self._plan_mode,
                         reasoning=reasoning,
                         display_text=display_text,
                     )
@@ -558,8 +554,6 @@ class SessionService:
         session = await agent.ensure_session()
         if session.approval_mode != self._approval_mode:
             await session.set_approval_mode(self._approval_mode)
-        if session.plan_mode != self._plan_mode:
-            await session.set_plan_mode(self._plan_mode)
         self._session_id = session.session_id
         item = _QueuedPrompt(
             id=f"queued-{uuid.uuid4()}",
@@ -568,7 +562,6 @@ class SessionService:
             selections=tuple(selections),
             active_paths=tuple(active_paths),
             approval_mode=self._approval_mode,
-            plan_mode=self._plan_mode,
             reasoning=reasoning,
             display_text=display_text,
         )
@@ -597,17 +590,6 @@ class SessionService:
             await agent.set_approval_mode(mode)
         self._approval_mode = mode
         return mode
-
-    async def set_plan_mode(self, plan_mode: bool) -> bool:
-        if self._closed:
-            raise RuntimeError("Session service is closed")
-        if not isinstance(plan_mode, bool):
-            raise ValueError("planMode must be a boolean")
-        agent = self._agent
-        if agent is not None and agent.session is not None:
-            await agent.set_plan_mode(plan_mode)
-        self._plan_mode = plan_mode
-        return plan_mode
 
     def _compaction_active(self) -> bool:
         return (
@@ -1321,7 +1303,6 @@ class SessionService:
         await self._dispose_agent()
         self._pending_session_id = session_id
         self._approval_mode = ApprovalMode.MANUAL
-        self._plan_mode = False
         await self._emit_event(
             {
                 "type": "session.snapshot",
@@ -1335,7 +1316,6 @@ class SessionService:
                     "error": None,
                     "readOnly": False,
                     "approvalMode": self._approval_mode.value,
-                    "planMode": self._plan_mode,
                 },
             }
         )
@@ -1520,7 +1500,6 @@ class SessionService:
             await self._dispose_agent()
             self._session_id = None
             self._approval_mode = ApprovalMode.MANUAL
-            self._plan_mode = False
 
         for task in await self._background_tasks.list(session_id):
             if task.status in ("pending", "running"):
@@ -1544,7 +1523,6 @@ class SessionService:
                         "error": None,
                         "readOnly": False,
                         "approvalMode": self._approval_mode.value,
-                        "planMode": self._plan_mode,
                     },
                 }
             )
@@ -1576,7 +1554,6 @@ class SessionService:
         self._workspace_root = record.workspace_root
         self._session_id = session_id
         self._approval_mode = record.approval_mode
-        self._plan_mode = record.plan_mode
         await self._handle_background_terminal(session_id)
         return await self._project_history(session_id, read_only=False)
 
@@ -1727,12 +1704,10 @@ class SessionService:
         if record is None:
             raise ValueError(f"Unknown session: {session_id}")
         approval_mode = record.approval_mode
-        plan_mode = record.plan_mode
         await self._dispose_agent()
         self._workspace_root = record.workspace_root
         self._session_id = session_id
         self._approval_mode = approval_mode
-        self._plan_mode = plan_mode
         await self._ensure_agent(record.workspace_root)
         await self._handle_background_terminal(session_id)
         snapshot = await self.snapshot()
@@ -1770,7 +1745,6 @@ class SessionService:
                 return snapshot_to_ui(
                     timeline,
                     approval_mode=self._approval_mode.value,
-                    plan_mode=self._plan_mode,
                     pending_questions=(
                         self._questions.pending()
                         if self._questions is not None
@@ -1797,7 +1771,6 @@ class SessionService:
             "error": None,
             "readOnly": False,
             "approvalMode": self._approval_mode.value,
-            "planMode": self._plan_mode,
         }
 
     async def context_usage(self) -> dict[str, Any]:
@@ -1906,7 +1879,6 @@ class SessionService:
         snapshot = snapshot_to_ui(
             projector.snapshot(),
             approval_mode=record.approval_mode.value,
-            plan_mode=record.plan_mode,
             background_tasks=await self.background_list(session_id),
             computer_session=(
                 None if read_only else self._computer_view()
@@ -1962,7 +1934,6 @@ class SessionService:
         sink = RpcEventSink(
             self._emit_event,
             approval_mode=lambda: self._approval_mode.value,
-            plan_mode=lambda: self._plan_mode,
             queued_messages=self.queue_view,
             background_tasks=self.background_list,
             computer_session=self._computer_view,
@@ -2065,10 +2036,6 @@ class SessionService:
                         await agent.session.set_approval_mode(
                             item.approval_mode
                         )
-                if self._plan_mode != item.plan_mode:
-                    self._plan_mode = item.plan_mode
-                    if agent.session is not None:
-                        await agent.session.set_plan_mode(item.plan_mode)
                 if item.kind == "background":
                     status, started = await self._run_background(agent, item)
                     if status == "error" and not started:
@@ -2339,6 +2306,16 @@ def _config_from_env() -> HarnessConfig:
             return default
         return value if minimum <= value <= maximum else default
 
+    def optional_positive_int_env(name: str) -> int | None:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = int(raw)
+        except ValueError:
+            return None
+        return value if value >= 1 else None
+
     def float_env(
         name: str,
         default: float,
@@ -2371,7 +2348,7 @@ def _config_from_env() -> HarnessConfig:
         )
 
     return HarnessConfig(
-        agent_max_steps=int_env("LING_MAX_STEPS", 50, 1, 100),
+        agent_max_steps=optional_positive_int_env("LING_MAX_STEPS"),
         agent_max_parallel_tools=int_env(
             "LING_MAX_PARALLEL_TOOLS", 4, 1, 16
         ),

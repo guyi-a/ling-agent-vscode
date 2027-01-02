@@ -50,7 +50,6 @@ export interface LingSettings {
   baseUrl: string;
   api: ApiProtocol;
   effort: EffortLevel;
-  maxSteps: number;
   maxParallelTools: number;
   commandTimeoutSeconds: number;
   approvalTimeoutSeconds: number;
@@ -110,7 +109,6 @@ export const DEFAULT_SETTINGS: LingSettings = {
   baseUrl: "https://api.deepseek.com/v1",
   api: DEFAULT_API_PROTOCOL,
   effort: "high",
-  maxSteps: 50,
   maxParallelTools: 4,
   commandTimeoutSeconds: 3600,
   approvalTimeoutSeconds: 120,
@@ -616,7 +614,6 @@ export function normalizeSettings(value: unknown): LingSettings {
     baseUrl: selectedProvider.baseUrl,
     api: selectedProvider.api,
     effort,
-    maxSteps: intSetting(record.maxSteps, 50, 1, 100),
     maxParallelTools: intSetting(record.maxParallelTools, 4, 1, 16),
     commandTimeoutSeconds: numberSetting(
       record.commandTimeoutSeconds,
@@ -915,7 +912,6 @@ function serializeSettings(
       })),
     })),
     effort: settings.effort,
-    maxSteps: settings.maxSteps,
     maxParallelTools: settings.maxParallelTools,
     commandTimeoutSeconds: settings.commandTimeoutSeconds,
     approvalTimeoutSeconds: settings.approvalTimeoutSeconds,

@@ -212,7 +212,9 @@ test("saveAcpImages validates and writes content-addressed image files", async (
     assert.deepEqual(saved.createdPaths, [attachment.relativePath]);
     const absolute = path.join(cwd, ...attachment.relativePath.split("/"));
     assert.deepEqual(await readFile(absolute), PNG_BYTES);
-    assert.equal((await stat(absolute)).mode & 0o777, 0o600);
+    if (process.platform !== "win32") {
+      assert.equal((await stat(absolute)).mode & 0o777, 0o600);
+    }
 
     const repeated = await saveAcpImages(cwd, [
       { data: PNG_BASE64, mimeType: "image/png" },

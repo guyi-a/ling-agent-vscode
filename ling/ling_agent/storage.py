@@ -91,7 +91,6 @@ class SessionRecord:
     updated_at: int
     last_seq: int = 0
     approval_mode: ApprovalMode = ApprovalMode.MANUAL
-    plan_mode: bool = False
 
 
 BackgroundTaskStatus = Literal[
@@ -614,8 +613,7 @@ class SQLiteSessionStore:
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 last_seq INTEGER NOT NULL,
-                approval_mode TEXT NOT NULL DEFAULT 'manual',
-                plan_mode INTEGER NOT NULL DEFAULT 0
+                approval_mode TEXT NOT NULL DEFAULT 'manual'
             );
             CREATE TABLE IF NOT EXISTS events (
                 session_id TEXT NOT NULL,
@@ -735,17 +733,6 @@ class SQLiteSessionStore:
                     "ALTER TABLE background_tasks "
                     "ADD COLUMN owner_pid INTEGER"
                 )
-            session_columns = {
-                str(column["name"])
-                for column in self._connection.execute(
-                    "PRAGMA table_info(sessions)"
-                )
-            }
-            if "plan_mode" not in session_columns:
-                self._connection.execute(
-                    "ALTER TABLE sessions "
-                    "ADD COLUMN plan_mode INTEGER NOT NULL DEFAULT 0"
-                )
             if version != SCHEMA_VERSION:
                 raise StorageError(
                     f"Unsupported schema version: {row['version']}"
@@ -768,16 +755,14 @@ class SQLiteSessionStore:
                 """
                 INSERT INTO sessions(
                     session_id, workspace_root, title, status,
-                    created_at, updated_at, last_seq, approval_mode,
-                    plan_mode
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    created_at, updated_at, last_seq, approval_mode
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     workspace_root=excluded.workspace_root,
                     title=excluded.title,
                     status=excluded.status,
                     updated_at=excluded.updated_at,
-                    approval_mode=excluded.approval_mode,
-                    plan_mode=excluded.plan_mode
+                    approval_mode=excluded.approval_mode
                 """,
                 (
                     session.session_id,
@@ -787,7 +772,6 @@ class SQLiteSessionStore:
                     session.created_at,
                     session.updated_at,
                     session.approval_mode.value,
-                    1 if session.plan_mode else 0,
                 ),
             )
             self._connection.execute("COMMIT")
@@ -867,9 +851,8 @@ class SQLiteSessionStore:
                 """
                 INSERT INTO sessions(
                     session_id, workspace_root, title, status,
-                    created_at, updated_at, last_seq, approval_mode,
-                    plan_mode
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, last_seq, approval_mode
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_session_id,
@@ -880,7 +863,6 @@ class SQLiteSessionStore:
                     now,
                     source.last_seq,
                     source.approval_mode.value,
-                    1 if source.plan_mode else 0,
                 ),
             )
             for row in rows:
@@ -1099,34 +1081,6 @@ class SQLiteSessionStore:
         if cursor.rowcount == 0:
             raise SessionNotFoundError(f"Unknown session: {session_id}")
 
-    async def set_plan_mode(
-        self,
-        session_id: str,
-        plan_mode: bool,
-        *,
-        updated_at: int,
-    ) -> None:
-        await self._run(
-            self._set_plan_mode_sync,
-            session_id,
-            plan_mode,
-            updated_at,
-        )
-
-    def _set_plan_mode_sync(
-        self,
-        session_id: str,
-        plan_mode: bool,
-        updated_at: int,
-    ) -> None:
-        cursor = self._connection.execute(
-            "UPDATE sessions SET plan_mode = ?, updated_at = ? "
-            "WHERE session_id = ?",
-            (1 if plan_mode else 0, updated_at, session_id),
-        )
-        if cursor.rowcount == 0:
-            raise SessionNotFoundError(f"Unknown session: {session_id}")
-
     async def set_session_title(
         self,
         session_id: str,
@@ -1167,11 +1121,6 @@ class SQLiteSessionStore:
             last_seq=int(row["last_seq"]),
             approval_mode=_read_approval_mode(
                 row["approval_mode"] if "approval_mode" in row.keys() else "manual"
-            ),
-            plan_mode=(
-                bool(row["plan_mode"])
-                if "plan_mode" in row.keys()
-                else False
             ),
         )
 

@@ -736,18 +736,6 @@ class JsonRpcServer:
             applied = await self._sessions.set_approval_mode(mode)
             return {"mode": applied.value}
 
-        if method == "session.setPlanMode":
-            plan_mode = params.get("planMode")
-            if not isinstance(plan_mode, bool):
-                raise JsonRpcError(
-                    -32602, "planMode must be a boolean"
-                )
-            try:
-                applied = await self._sessions.set_plan_mode(plan_mode)
-            except (RuntimeError, ValueError) as exc:
-                raise JsonRpcError(-32001, str(exc)) from exc
-            return {"planMode": applied}
-
         if method == "session.setModel":
             required = ("provider", "model", "api", "baseUrl", "apiKey")
             values: dict[str, str] = {}

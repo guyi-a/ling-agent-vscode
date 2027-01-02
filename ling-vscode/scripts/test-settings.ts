@@ -29,7 +29,7 @@ async function main(): Promise<void> {
     assert.deepEqual(missing, DEFAULT_SETTINGS);
     assert.equal(missing.api, "openai-completions");
     assert.equal(missing.effort, "high");
-    assert.equal(missing.maxSteps, 50);
+    assert.equal("maxSteps" in missing, false);
     assert.equal(missing.embeddingModel, "text-embedding-v4");
     assert.equal(missing.computerUseEnabled, true);
     assert.equal(missing.computerSessionTtlSeconds, 600);
@@ -64,7 +64,7 @@ async function main(): Promise<void> {
     const normalized = await readSettings(rawPath);
     assert.equal(normalized.api, "openai-completions");
     assert.equal(normalized.effort, "high");
-    assert.equal(normalized.maxSteps, 50);
+    assert.equal("maxSteps" in normalized, false);
     assert.equal(normalized.maxParallelTools, 4);
     assert.equal(normalized.commandTimeoutSeconds, 3600);
     assert.equal(normalized.approvalTimeoutSeconds, 45);

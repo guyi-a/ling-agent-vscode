@@ -349,20 +349,17 @@ async def _schema_v1_migration(database_path: Path, workspace: Path) -> None:
     loaded = await store.get_session("old-session")
     assert loaded is not None
     assert loaded.approval_mode is ApprovalMode.MANUAL
-    assert loaded.plan_mode is False
     await store.set_approval_mode(
         "old-session",
         ApprovalMode.ACCEPT_WRITE,
         updated_at=2,
     )
-    await store.set_plan_mode("old-session", True, updated_at=3)
     await store.close()
 
     reopened = SQLiteSessionStore(database_path)
     migrated = await reopened.get_session("old-session")
     assert migrated is not None
     assert migrated.approval_mode is ApprovalMode.ACCEPT_WRITE
-    assert migrated.plan_mode is True
     await reopened.close()
 
     connection = sqlite3.connect(database_path)

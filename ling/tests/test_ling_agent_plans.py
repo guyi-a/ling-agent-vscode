@@ -268,7 +268,7 @@ def test_todo_write_rejects_blank_content_and_active_form() -> None:
             )
 
 
-def test_plan_mode_injects_plan_tools_and_hides_file_edits() -> None:
+def test_plan_tools_are_available_with_file_edits() -> None:
     from ling_agent import CodingAgent
     from ling_ai.types import Model
 
@@ -289,26 +289,13 @@ def test_plan_mode_injects_plan_tools_and_hides_file_edits() -> None:
         names = {
             tool.definition.name for tool in agent._create_tools()
         }
-        assert "create_plan" not in names
-        assert "update_plan" not in names
+        assert "create_plan" in names
+        assert "update_plan" in names
         assert "write_file" in names
         assert "edit_file" in names
         assert "run_command" in names
         assert "todo_write" in names
         assert "spawn_subagent" in names
-
-        plan_names = {
-            tool.definition.name
-            for tool in agent._create_tools(plan_mode=True)
-        }
-        assert "create_plan" in plan_names
-        assert "update_plan" in plan_names
-        assert "write_file" not in plan_names
-        assert "edit_file" not in plan_names
-        assert "read_file" in plan_names
-        assert "run_command" in plan_names
-        assert "todo_write" in plan_names
-        assert "spawn_subagent" in plan_names
 
 
 def test_plan_tool_detail_is_rendered() -> None:

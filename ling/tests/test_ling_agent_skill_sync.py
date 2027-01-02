@@ -48,7 +48,11 @@ def test_shared_global_skills_root_and_manifest_are_stable() -> None:
     with tempfile.TemporaryDirectory() as temp:
         with patch.dict(
             os.environ,
-            {"HOME": temp, "LING_GLOBAL_SKILLS_ROOT": ""},
+            {
+                "HOME": temp,
+                "USERPROFILE": temp,
+                "LING_GLOBAL_SKILLS_ROOT": "",
+            },
         ):
             assert global_skills_root() == Path(temp) / ".agents" / "skills"
         assert MANIFEST_NAME == ".ling-skills.json"

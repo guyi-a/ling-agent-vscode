@@ -63,15 +63,6 @@ export const CONFIG_FIELDS: ConfigField[] = [
     options: ["low", "medium", "high", "xhigh", "max"],
   },
   {
-    key: "maxSteps",
-    label: "maxSteps",
-    kind: "number",
-    defaultValue: "50",
-    min: 1,
-    max: 100,
-    integer: true,
-  },
-  {
     key: "maxParallelTools",
     label: "maxParallelTools",
     kind: "number",

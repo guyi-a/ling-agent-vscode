@@ -602,13 +602,37 @@
 
 **验证：** 新增 `ling/tests/test_ling_agent_orca_visuals.py` 6 项与 `ling-cli/src/tests/config.test.ts` Orca env 推导测试；Python 全量 `674 passed, 3 skipped`；`ling-cli` `190 passed`；`ling-vscode` `Ran 93 tests OK` + typecheck/extension/webview build 通过；真实 `ling acp` + sidecar 冒烟 `ACP SMOKE PASSED`；重建后侧载二进制读取真实 Orca 资源 `skills.list`/`skills.load` 包含 `orca-chat-visuals`（`userInvocable:false`）；两份 sidecar 一致 SHA-256 `e4339fb65ebe7f75f38ad49c0867e0ff5967014b6cb69cbd2cb6e0da0929e421`，`ling-cli/dist/config.js` SHA-256 `93df6206e755acb270970d988d476f11d6e4131c455db7369964daec0bcbd7fe`（`dist/index.js` 未变）。未修改 Orca。
 
+### 10.8 移除默认步数上限与 Windows CI 修复（2027-01-02 追加，P0）
+
+- [x] `10.8.1` 移除默认 50 步调用上限（主代理与子代理默认无限步），从 CLI/VS Code 配置和 UI 移除 `maxSteps` 并忽略旧值；修复 Windows CI 失败项（shell hook 退出码与跨平台测试）。
+
+**完成结果：** `ling_core/agent.py` 支持 `max_steps: int | None = None` 无限循环（显式整数保留 `AgentLoopLimitError`）；`HarnessConfig` 的 `agent_max_steps`/`subagent_max_steps` 默认 `None`；`LING_MAX_STEPS` 改为可选正整数（空/非法/≤0 → 不限）；CLI `LingConfig`/`CONFIG_FIELDS`/序列化/环境注入与 VS Code 设置模型、Settings 面板、transport、SidecarClient 全部移除 `maxSteps`，旧配置字段忽略；本地 `~/.config/ling-agent/config.json` 已清理残留 `maxSteps`。修复 Windows CI：`command_process.py` PowerShell 包装传播 `$LASTEXITCODE`；测试补齐 `USERPROFILE`、路径 `.resolve()`/`.as_posix()` 与 Windows 0600 跳过。
+
+**验证：** 新增无限步测试（55 步后完成）与默认配置无上限测试；Python 全量 `676 passed, 3 skipped`；`ling-cli` `190 passed`；`ling-vscode` `Ran 94 tests OK` + typecheck/extension/webview build 通过；`ACP SMOKE PASSED`；sidecar 重建两份一致 SHA-256 `7e66fa7fce5d23d445651660fbeb7696a0b42106916be480e586dcad9c504c85`；`ling-cli/dist/config.js` SHA-256 `1a4164c4388c8a00f26416a345cc65b775d31f3f090a84459265de222fdfcf86`。未修改 Orca。
+
+### 10.9 预审批拒绝工具失败态修复（2027-01-02 追加，P1）
+
+- [x] `10.9.1` 修复工具在审批前被拒绝（read guard / pre_tool_use / 审批拒绝）时时间线停在 running、Orca 卡片显示「正在编辑」的问题；同时保持拒绝/中断结果不重复提交、post hook 不改写拒绝错误。
+
+**完成结果：** `PostToolUse` 增加 `blocked` 标记；`Agent._execute_tool` 在 PreToolUse 拒绝或 hook 异常时通知 blocked PostToolUse；`Session._post_tool_hook` 通过 `_tool_result_ids` 去重并补交失败 `ToolResultCommitted`；`create_spill_hook` 与 `ConfiguredHooks.post_tool_use` 跳过 blocked 事件。未读文件 `edit_file` 等被拒绝后 timeline 状态为 `failed`，Orca 不再长期显示「正在编辑」。
+
+**验证：** `test_pre_and_post_tool_hooks` 增加 blocked 标记断言；`test_blind_edit_is_rejected_before_approval` 增加 timeline `failed` 与单条 `ToolResultCommitted` 断言；Python 全量 `676 passed, 3 skipped`；sidecar 重建两份一致 SHA-256 `e0885da34595f80e5fa899b7841bcb5f90630f6908e98a2df0c9c817fb320602`。未修改 Orca。
+
+### 10.10 移除 Plan 模式与 `/plan`（2027-01-02 追加，P0）
+
+- [x] `10.10.1` 移除独立 Plan 模式、`/plan` 命令、`plan_mode` 会话状态/持久化/RPC/ACP 状态与提示词策略；保留并按普通工具暴露 `create_plan`/`update_plan` 与计划文件/Orca 计划卡片能力。
+
+**完成结果：** 删除 `PLAN_MODE_POLICY` 与 `build_system_prompt` 的 `plan_mode` 参数；`CodingAgent` 始终同时暴露编辑工具和 `create_plan`/`update_plan`；删除 `SessionRecord.plan_mode`、`Session.set_plan_mode`、`SessionService`/`server.py` 的 planMode 状态与 RPC、`ui_events` 的 `planMode` 字段；删除 ACP `commands.ts` 内置 `plan` 命令、bridge 的 `planMode` 状态/`setPlanMode`/`runPlanPrompt` 及 `types.ts` 字段；更新 `create_plan`/`update_plan` 描述、prompt baseline/eval、相关测试与文档。旧数据库中残留的 plan_mode 列被忽略，Orca `session/update plan` 计划卡片继续由 `create_plan`/`update_plan` 结果触发。
+
+**验证：** Python 全量 `675 passed, 3 skipped`；`ling-cli` `187 passed` + build；`ling-vscode` typecheck/extension/webview build 与 sidecar 测试通过；`prompt_eval` 离线全通过；`ACP SMOKE PASSED`（commands 不再包含 `plan`）；sidecar 重建两份一致 SHA-256 `43a04c6b01b1e3125bd51b25f8f078fb41fd5c36f4fd5fd1636cd83be8fcb6df`。未修改 Orca。
+
 ## Orca 侧限制清单（不勾选项）
 
 以下能力仅靠 Ling 无法完整获得，需保持记录；如未来允许修改/推动 Orca，再单独立项：
 
 - custom ACP `steering: inject`
 - `/mcp` 面板、MCP apps
-- Build/Plan 交互模式选择器（`PLAN_MODE_AGENTS` 固定集合 / `interactionModes`）
+- Orca 原生 Build/Plan 交互模式选择器（`PLAN_MODE_AGENTS` / `interactionModes`；Ling 已移除独立 Plan 模式，不需要该 chip）
 - host `/compact` 与 `compactInstructions`（Ling 通过 agent-owned `/compact` 命令近似）
 - Orca custom ACP 的 skills profile / `skillRoots`（linked project skills；`orca-chat-visuals` 已由 Ling CLI/sidecar 桥接，其他 Orca packaged skills 仍不自动注入）
 - prompt suggestions、Claude 原生 checkpoint fork/rewind
@@ -865,3 +889,15 @@
   - 测试与冒烟：新增 `ling/tests/test_ling_agent_orca_visuals.py` 6 项与 `config.test.ts` Orca env 推导测试；Python 全量 `674 passed, 3 skipped`；`ling-cli` `190 passed`；`ling-vscode` `Ran 93 tests OK` + typecheck/extension/webview build 通过；`acp_smoke` → `ACP SMOKE PASSED`；重建后的 sidecar 在 Orca env 下 `skills.list`/`skills.load` 成功加载真实 Orca skill。
   - 产物与文档：sidecar 重建并复制一致 SHA-256 `e4339fb65ebe7f75f38ad49c0867e0ff5967014b6cb69cbd2cb6e0da0929e421`；`ling-cli/dist` 重建（`config.js` `93df6206e755acb270970d988d476f11d6e4131c455db7369964daec0bcbd7fe`，`index.js` `5b9daa39ecbabdb223497b563f0b79331427f57b3e4f009a81ecdaec9834672c`）；同步设计第 4.7/11/24 节、README、AGENTS、ling-cli/ling-vscode README、CHANGELOG 与计划 10.5/10.7/限制清单。未修改 Orca；真实 Orca UI 渲染需新建 Ling 会话/重启（旧进程仍加载旧代码）。
 - 2027-01-02 阶段 10.6 阻塞记录：用户说明 Codex 模型暂不可用，10.6.1 独立/Codex 只读安全与性能评审暂缓，待模型可用后补做；其余改造项已完成并验证。
+- 2027-01-02 阶段 10.8（移除默认步数上限与 Windows CI 修复）实施：
+  - 步数：核心 `Agent.max_steps`、`HarnessConfig` 主/子代理步数默认改为 `None`（无上限）；`LING_MAX_STEPS` 保留为显式高级/eval 覆盖；CLI/VS Code 移除 `maxSteps` 配置、环境注入与 UI/transport 校验，旧值忽略；清理本机配置文件残留字段。
+  - CI：修复已推送提交 `d63d673` 在 Windows 的失败项：PowerShell 命令包装传播原生命令 `$LASTEXITCODE`（修复 hook exit 2），测试隔离 `USERPROFILE`、统一 `.resolve()`/`.as_posix()` 路径断言、Windows 跳过 POSIX 权限位断言。
+  - 验证与产物：Python `676 passed, 3 skipped`；`ling-cli` `190 passed`；`ling-vscode` `Ran 94 tests OK` + typecheck/extension/webview build；`ACP SMOKE PASSED`；sidecar 重建两份一致 SHA-256 `7e66fa7fce5d23d445651660fbeb7696a0b42106916be480e586dcad9c504c85`；`dist/config.js` `1a4164c4388c8a00f26416a345cc65b775d31f3f090a84459265de222fdfcf86`。未修改 Orca。
+- 2027-01-02 阶段 10.9（预审批拒绝工具失败态修复）实施：
+  - 根因：`Session._pre_tool_hook` 先提交 `ToolExecutionStarted`，但 read guard / 配置 pre hook / 审批拒绝路径由 `Agent._execute_tool` 直接返回错误结果而不派发 `PostToolUse`；`Session` 依赖 `PostToolUse` 提交 `ToolResultCommitted`，导致 timeline 工具永久 `running`（Orca 显示「正在编辑 README.md」）。
+  - 修复：`PostToolUse` 增加 `blocked`；`Agent._execute_tool` 在 PreToolUse 拒绝/异常时派发 `PostToolUse(blocked=True)`；`Session` 记录已提交 `_tool_result_ids` 去重并用 blocked 事件补交失败结果；spill/configured post hooks 跳过 blocked。
+  - 验证与产物：Python 全量 `676 passed, 3 skipped`；新增 blocked 标记与盲编辑 timeline 失败断言；sidecar 重建并复制一致 SHA-256 `e0885da34595f80e5fa899b7841bcb5f90630f6908e98a2df0c9c817fb320602`。未修改 Orca。
+- 2027-01-02 阶段 10.10（移除 Plan 模式与 `/plan`）实施：
+  - 决策：用户实测认为不需要独立 Plan 模式及 `/plan`，代理可按全局/项目约定自然写开发计划。
+  - 实现：删除提示词 `PLAN_MODE_POLICY`/`plan_mode` 段落和工具过滤，`create_plan`/`update_plan` 与编辑工具始终可用；删除 Session/storage/SessionService/RPC/ACP bridge 的 `planMode` 状态、字段和 `/plan` 内置命令；保留 `PlanStore`、计划文件 CodeLens 与 Orca 计划文档卡片；旧 DB 列和旧快照 `planMode` 字段忽略；更新 baseline/eval、测试与文档。
+  - 验证与产物：Python `675 passed, 3 skipped`；`ling-cli` `187 passed` + build；`ling-vscode` typecheck/extension/webview build 与 sidecar 测试通过；`prompt_eval` 离线全通过；`ACP SMOKE PASSED`；sidecar 重建两份一致 SHA-256 `43a04c6b01b1e3125bd51b25f8f078fb41fd5c36f4fd5fd1636cd83be8fcb6df`。未修改 Orca。

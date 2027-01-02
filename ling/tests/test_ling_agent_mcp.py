@@ -169,6 +169,7 @@ def test_legacy_mcp_config_migrates_to_shared_agents_path() -> None:
                 os.environ,
                 {
                     "HOME": temp,
+                    "USERPROFILE": temp,
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
@@ -211,6 +212,7 @@ def test_existing_shared_mcp_config_wins_over_legacy() -> None:
                 os.environ,
                 {
                     "HOME": temp,
+                    "USERPROFILE": temp,
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
@@ -250,6 +252,7 @@ def test_legacy_mcp_migration_failure_falls_back_read_only() -> None:
                 os.environ,
                 {
                     "HOME": temp,
+                    "USERPROFILE": temp,
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
@@ -436,6 +439,7 @@ def test_mcp_config_store_migrates_legacy_before_writing() -> None:
                 os.environ,
                 {
                     "HOME": temp,
+                    "USERPROFILE": temp,
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },

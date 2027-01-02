@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import platform
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -236,38 +235,6 @@ MCP_POLICY = """## MCP tools
   Changes affect future turns.
 - Do not claim an MCP server is connected unless a tool result says it is."""
 
-PLAN_MODE_POLICY = """## Plan mode
-
-- You are in Plan mode. Produce an executable development plan, not a
-  technical design. Do not modify project files or start implementation.
-- `write_file` and `edit_file` are unavailable in Plan mode. Other tools,
-  including search, web, MCP, skills, and commands, remain available.
-- Inspect relevant workspace files before drafting; do not invent paths,
-  behavior, or requirements.
-- Base the development plan on the user's settled technical design. If the
-  technical design or key decisions are missing, point out the gap or ask
-  instead of replacing the plan with a technical design document.
-- Save the plan under `.agents/plans/` with `create_plan`; use `update_plan`
-  to revise the saved plan when the user gives feedback.
-- Write concise Markdown in the user's language using this structure. Do not
-  use `0.1`/`0.2` style section prefixes; start section numbering at 1:
-
-# <主题>开发计划
-
-> 设计事实源：<技术方案路径或链接；没有则写待补充>
-> 状态：待实施
-
-## 1. <阶段名称>
-
-- [ ] **P01 <任务标题>**：<具体改动、涉及文件、验收标准>。依赖：<任务ID或省略>
-
-## 执行记录
-
-- {date}：完成开发计划编写，尚未开始实施。
-
-- After saving or updating the plan, stop and wait for the user's feedback.
-  Do not start implementing until the user leaves Plan mode."""
-
 SKILL_POLICY = """## Skill usage
 
 - Follow a loaded skill's workflow for the scope it covers. A skill workflow
@@ -397,7 +364,6 @@ SECTION_LABELS: dict[str, str] = {
     "memory_policy": "Memory policy",
     "skill_policy": "Skill policy",
     "orca_context": "Orca context",
-    "plan_mode_policy": "Plan mode policy",
     "subagent_policy": "Subagent policy",
     "browser_policy": "Browser policy",
     "computer_policy": "Computer policy",
@@ -499,7 +465,6 @@ def build_system_prompt(
     skills: Iterable[Skill] = (),
     global_memory_root: str | Path | None = None,
     active_paths: Iterable[str] = (),
-    plan_mode: bool = False,
 ) -> PromptAssembly:
     resolved_config = config or workspace.config
     surface = current_surface()
@@ -659,14 +624,6 @@ def build_system_prompt(
         add_section("orca_context", "mode_host", ORCA_CONTEXT)
         sources.append("orca")
 
-    if plan_mode:
-        add_section(
-            "plan_mode_policy",
-            "mode_host",
-            PLAN_MODE_POLICY.format(date=date.today().isoformat()),
-        )
-        sources.append("plan")
-
     if "spawn_subagent" in names:
         add_section("subagent_policy", "mode_host", SUBAGENT_POLICY)
         sources.append("subagents")
@@ -705,7 +662,6 @@ def build_system_prompt(
 
     if (
         surface == "orca"
-        and not plan_mode
         and orca_visuals is not None
         and orca_visuals.enabled
         and orca_visuals.scratch_dir is not None

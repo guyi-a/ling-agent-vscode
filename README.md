@@ -111,6 +111,7 @@ Development mode uses the Python source in `ling/`; no sidecar rebuild is needed
 ## How it works
 
 - **Approvals**: Manual / Edit automatically / Auto. Only file edits and commands request approval; commands use a per-workspace whitelist in `.agents/settings.local.json`.
+- **Agent loop**: No default model-step cap; a run continues until the model stops or the user cancels. `LING_MAX_STEPS` remains an optional advanced/eval limit and legacy `maxSteps` config values are ignored.
 - **Background work**: explore subagents and long-running commands can continue after the turn; the Tasks panel tracks status, exit codes, and logs.
 - **Read before edit**: `edit_file` and overwriting `write_file` require a prior `read_file` in the session.
 - **Live command output**: foreground `run_command` stdout/stderr streams incrementally to ACP clients (throttled/coalesced with a bounded tail) and is replaced by the complete final result on completion; background commands continue via task notifications/logs.
@@ -134,7 +135,6 @@ When Ling runs as an Orca custom ACP agent, some host-only capabilities cannot b
 
 - **Steering** remains queued until the current turn ends; Orca custom ACP does not enable inline steering injection.
 - **Orca `/mcp` panel, MCP resources/prompts, and MCP apps**: Ling maintains its own `~/.agents/mcp.json` and exposes MCP servers as tools; it does not inject Orca's MCP or render Orca MCP panels/apps.
-- **Plan** uses the agent-owned `/plan` toggle and plan-document updates because custom ACP cannot show the native Build/Plan composer chip.
 - **Prompt suggestions** are an Orca host opt-in fallback (uses another enabled predictor agent); Ling cannot supply its own suggestions through ACP. **Account usage/quota and per-session cost** are not injectable; `usage_update` reports context tokens only (Orca ignores `usage_update.cost`).
 - **Background commands** show a start receipt plus a completion notice; Orca custom ACP has no native background task row/Stop. Background subagents use Orca child updates and can be stopped through `session/close`.
 - **Fork/rewind** uses Orca's portable session flow (plus Ling's `session/fork`); native Claude-style checkpoints are not available for custom ACP.

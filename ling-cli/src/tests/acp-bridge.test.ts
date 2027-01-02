@@ -139,9 +139,6 @@ class FakeSidecar implements SidecarLike {
       }
       return { cancelled: true } as T;
     }
-    if (method === "session.setPlanMode") {
-      return { planMode: params.planMode === true } as T;
-    }
     if (method === "subagent.stop") {
       return (
         this.subagentStopResponse ?? {
@@ -800,18 +797,17 @@ test("announces available commands and refreshes when skills change", async () =
   let list = commands[0]?.availableCommands as JsonObject[];
   assert.deepEqual(
     list.map((command) => command.name),
-    ["compact", "rename", "context", "plan", "my-skill"],
+    ["compact", "rename", "context", "my-skill"],
   );
   assert.equal(list[0]?.description, "Compact the conversation context");
   assert.equal(Object.hasOwn(list[0] ?? {}, "input"), false);
   assert.deepEqual(list[1]?.input, { hint: "<title>" });
   assert.equal(list[2]?.description, "Show context window usage breakdown");
   assert.deepEqual(list[2]?._meta, { "orca/context-report": "omp-v1" });
-  assert.equal(list[3]?.description, "Enter Plan mode and create a development plan");
   assert.equal(Object.hasOwn(list[0] ?? {}, "_meta"), false);
   assert.equal(Object.hasOwn(list[1] ?? {}, "_meta"), false);
-  assert.equal(list[4]?.description, "Does useful things");
-  assert.deepEqual(list[4]?.input, { hint: "[path]" });
+  assert.equal(list[3]?.description, "Does useful things");
+  assert.deepEqual(list[3]?.input, { hint: "[path]" });
   updates.length = 0;
   fake.skillsList = { skills: [] };
   await bridge.refreshAvailableCommands();
@@ -820,7 +816,7 @@ test("announces available commands and refreshes when skills change", async () =
   list = commands[0]?.availableCommands as JsonObject[];
   assert.deepEqual(
     list.map((command) => command.name),
-    ["compact", "rename", "context", "plan"],
+    ["compact", "rename", "context"],
   );
   updates.length = 0;
   await bridge.refreshAvailableCommands();
@@ -1374,115 +1370,6 @@ test("setMode rejects modes the sidecar does not accept", async () => {
     fake.calls.some((call) => call.method === "session.setMode"),
     false,
   );
-});
-
-test("toggles Plan mode with /plan and advertises exit command", async () => {
-  const { fake, bridge, updates } = harness(undefined, {
-    surface: "orca",
-  });
-  await bridge.start();
-  updates.length = 0;
-  assert.equal(await bridge.prompt("/PLAN  "), "end_turn");
-  assert.equal(bridge.planModeEnabled, true);
-  const enabled = fake.calls.find(
-    (call) => call.method === "session.setPlanMode",
-  );
-  assert.deepEqual(enabled?.params, { planMode: true });
-  assert.ok(
-    updates.some(
-      (update) =>
-        update.sessionUpdate === "agent_message_chunk" &&
-        String((update.content as JsonObject)?.text ?? "").includes(
-          "Plan mode enabled",
-        ),
-    ),
-  );
-  const enabledCommands = commandUpdates(updates).at(-1)
-    ?.availableCommands as JsonObject[];
-  const enabledPlan = enabledCommands.find(
-    (command) => command.name === "plan",
-  );
-  assert.equal(enabledPlan?.description, "Exit plan mode");
-  assert.equal(Object.hasOwn(enabledPlan ?? {}, "input"), false);
-
-  updates.length = 0;
-  assert.equal(await bridge.prompt("/plan"), "end_turn");
-  assert.equal(bridge.planModeEnabled, false);
-  const toggles = fake.calls.filter(
-    (call) => call.method === "session.setPlanMode",
-  );
-  assert.equal(toggles.at(-1)?.params.planMode, false);
-  assert.ok(
-    updates.some(
-      (update) =>
-        update.sessionUpdate === "agent_message_chunk" &&
-        String((update.content as JsonObject)?.text ?? "").includes(
-          "Plan mode disabled",
-        ),
-    ),
-  );
-  const disabledCommands = commandUpdates(updates).at(-1)
-    ?.availableCommands as JsonObject[];
-  const disabledPlan = disabledCommands.find(
-    (command) => command.name === "plan",
-  );
-  assert.equal(
-    disabledPlan?.description,
-    "Enter Plan mode and create a development plan",
-  );
-  assert.deepEqual(disabledPlan?.input, {
-    hint: "[task or technical design]",
-  });
-  await bridge.dispose();
-});
-
-test("/plan <task> enables Plan mode before sending the task", async () => {
-  const { fake, bridge } = harness(undefined, { surface: "orca" });
-  await bridge.start();
-  const pending = bridge.prompt("/plan 写开发计划");
-  await flushEvents();
-  fake.snapshot("idle");
-  assert.equal(await pending, "end_turn");
-  assert.equal(bridge.planModeEnabled, true);
-  const planIndex = fake.calls.findIndex(
-    (call) => call.method === "session.setPlanMode",
-  );
-  const startIndex = fake.calls.findIndex(
-    (call) => call.method === "session.start",
-  );
-  assert.ok(planIndex >= 0 && startIndex > planIndex);
-  const start = fake.calls[startIndex];
-  assert.equal(start?.params.prompt, "写开发计划");
-  assert.equal(start?.params.displayText, "/plan 写开发计划");
-  await bridge.dispose();
-});
-
-test("restores Plan mode on resume", async () => {
-  const { fake, bridge, updates } = harness();
-  fake.openSnapshot = {
-    phase: "idle",
-    entries: [],
-    pendingApprovals: [],
-    pendingQuestions: [],
-    queuedMessages: [],
-    backgroundTasks: [],
-    computerSession: null,
-    error: null,
-    planMode: true,
-  };
-  await bridge.start({ resume: true });
-  assert.equal(bridge.planModeEnabled, true);
-  const commands = commandUpdates(updates).at(-1)
-    ?.availableCommands as JsonObject[];
-  const plan = commands.find((command) => command.name === "plan");
-  assert.equal(plan?.description, "Exit plan mode");
-  assert.equal(await bridge.prompt("/plan"), "end_turn");
-  assert.equal(bridge.planModeEnabled, false);
-  const calls = fake.calls.filter(
-    (call) => call.method === "session.setPlanMode",
-  );
-  assert.equal(calls.at(-1)?.params.planMode, false);
-  await bridge.dispose();
 });
 
 test("setEffort updates reasoning for later prompts", async () => {
@@ -4943,7 +4830,6 @@ test("routes custom command prompts and prefers them over same-name skills", asy
     "compact",
     "rename",
     "context",
-    "plan",
     "review",
     "plain",
     "my-skill",
@@ -5032,7 +4918,7 @@ test("keeps skills working when custom commands RPC is unavailable", async () =>
     ?.availableCommands as JsonObject[];
   assert.deepEqual(
     advertised.map((command) => command.name),
-    ["compact", "rename", "context", "plan", "my-skill"],
+    ["compact", "rename", "context", "my-skill"],
   );
   const pending = bridge.prompt("/my-skill hi");
   await flushEvents();

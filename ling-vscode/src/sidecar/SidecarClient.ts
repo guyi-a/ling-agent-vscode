@@ -42,7 +42,6 @@ export interface SidecarSettings {
   baseUrl?: string;
   api?: ApiProtocol;
   headers?: Record<string, string>;
-  maxSteps?: number;
   maxParallelTools?: number;
   commandTimeoutSeconds?: number;
   approvalTimeoutSeconds?: number;
@@ -184,7 +183,6 @@ export function buildSidecarEnv(
   if (settings.embeddingApiKey) {
     env.LING_EMBEDDING_API_KEY = settings.embeddingApiKey;
   }
-  setNumberEnv(env, "LING_MAX_STEPS", settings.maxSteps);
   setNumberEnv(
     env,
     "LING_MAX_PARALLEL_TOOLS",
@@ -301,7 +299,6 @@ export class SidecarClient {
       baseUrl: options.baseUrl,
       api: options.api,
       headers: options.headers,
-      maxSteps: options.maxSteps,
       maxParallelTools: options.maxParallelTools,
       commandTimeoutSeconds: options.commandTimeoutSeconds,
       approvalTimeoutSeconds: options.approvalTimeoutSeconds,

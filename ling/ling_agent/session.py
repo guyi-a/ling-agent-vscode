@@ -148,6 +148,7 @@ class Session:
         self._approval_ids: dict[str, str] = {}
         self._run_has_images = False
         self._pending_changes: dict[str, PendingRunChange] = {}
+        self._tool_result_ids: set[str] = set()
         self.active_compaction: CompactionRecord | None = None
 
     @classmethod
@@ -238,22 +239,6 @@ class Session:
     def approval_mode(self) -> ApprovalMode:
         return self.record.approval_mode
 
-    @property
-    def plan_mode(self) -> bool:
-        return self.record.plan_mode
-
-    async def set_plan_mode(self, plan_mode: bool) -> None:
-        updated_at = _now_ms()
-        await self.store.set_plan_mode(
-            self.session_id,
-            plan_mode,
-            updated_at=updated_at,
-        )
-        self.record = replace(
-            self.record,
-            plan_mode=plan_mode,
-            updated_at=updated_at,
-        )
     async def set_approval_mode(self, mode: ApprovalMode) -> None:
         updated_at = _now_ms()
         await self.store.set_approval_mode(
@@ -355,6 +340,7 @@ class Session:
             attachment.kind == "image" for attachment in attachments
         )
         self._pending_changes = {}
+        self._tool_result_ids = set()
         message_id = _new_id("message")
 
         await self._commit(
@@ -396,6 +382,7 @@ class Session:
         self._last_completed_turn = None
         self._run_has_images = False
         self._pending_changes = {}
+        self._tool_result_ids = set()
         await self._commit(
             RunStarted(continuation=True),
             step=0,
@@ -418,6 +405,7 @@ class Session:
         self._last_completed_turn = None
         self._run_has_images = False
         self._pending_changes = {}
+        self._tool_result_ids = set()
         await self._commit(
             RunStarted(continuation=True),
             step=0,
@@ -544,6 +532,7 @@ class Session:
 
     async def commit_tool_result(self, result: ToolResultMessage) -> None:
         turn = self._require_tool_turn()
+        self._tool_result_ids.add(result.tool_call_id)
         if result.tool_name == "computer_screenshot" and any(
             isinstance(block, ImageContent) for block in result.content
         ):
@@ -660,6 +649,7 @@ class Session:
         self._current_turn = None
         self._last_completed_turn = None
         self._pending_changes = {}
+        self._tool_result_ids = set()
 
     async def revert_changes(self, run_id: str) -> int:
         """Restore the recorded final state of one completed run."""
@@ -749,6 +739,8 @@ class Session:
         await self.commit_tool_started(event.call)
 
     async def _post_tool_hook(self, event: PostToolUse) -> None:
+        if event.blocked and event.call.id in self._tool_result_ids:
+            return
         if event.call.name in MUTATION_TOOL_NAMES and not event.is_error:
             raw_path = event.call.arguments.get("path")
             relative = normalize_change_path(

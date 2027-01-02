@@ -28,7 +28,6 @@ interface SettingsInput {
   api: ApiProtocol;
   effort: EffortLevel;
   diffView: DiffView;
-  maxSteps: number;
   maxParallelTools: number;
   commandTimeoutSeconds: number;
   approvalTimeoutSeconds: number;
@@ -159,7 +158,6 @@ export function SettingsPanel({
   >({});
   const [effort, setEffort] = useState<EffortLevel>("high");
   const [diffView, setDiffView] = useState<DiffView>("inline");
-  const [maxSteps, setMaxSteps] = useState("50");
   const [maxParallelTools, setMaxParallelTools] = useState("4");
   const [commandTimeout, setCommandTimeout] = useState("3600");
   const [approvalTimeout, setApprovalTimeout] = useState("120");
@@ -201,7 +199,6 @@ export function SettingsPanel({
     );
     setEffort(settings.effort);
     setDiffView(settings.diffView);
-    setMaxSteps(String(settings.maxSteps));
     setMaxParallelTools(String(settings.maxParallelTools));
     setCommandTimeout(String(settings.commandTimeoutSeconds));
     setApprovalTimeout(String(settings.approvalTimeoutSeconds));
@@ -269,7 +266,6 @@ export function SettingsPanel({
       api: activeApi,
       effort,
       diffView,
-      maxSteps: Number(maxSteps),
       maxParallelTools: Number(maxParallelTools),
       commandTimeoutSeconds: Number(commandTimeout),
       approvalTimeoutSeconds: Number(approvalTimeout),
@@ -577,7 +573,6 @@ export function SettingsPanel({
 
   function numbersValid(): boolean {
     return (
-      isIntegerInRange(maxSteps, 1, 100) &&
       isIntegerInRange(maxParallelTools, 1, 16) &&
       isNumberInRange(commandTimeout, 1, 3600) &&
       isNumberInRange(approvalTimeout, 1, 3600) &&
@@ -1245,20 +1240,6 @@ export function SettingsPanel({
             <p className="settings-section">Agent</p>
 
             <div className="settings-grid">
-              <label className="settings-field">
-                <span className="settings-label">
-                  Max steps per message
-                </span>
-                <input
-                  className="settings-input"
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={maxSteps}
-                  onChange={(event) => setMaxSteps(event.target.value)}
-                />
-              </label>
-
               <label className="settings-field">
                 <span className="settings-label">Parallel tools</span>
                 <input

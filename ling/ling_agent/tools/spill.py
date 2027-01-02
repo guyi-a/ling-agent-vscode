@@ -68,7 +68,7 @@ def create_spill_hook(
     exempt_tools: AbstractSet[str] = frozenset(),
 ):
     def spill_hook(event: PostToolUse) -> PostToolUseDecision | None:
-        if event.call.name in exempt_tools:
+        if event.blocked or event.call.name in exempt_tools:
             return None
 
         output = event.output

@@ -94,5 +94,5 @@ def test_resolve_file_mentions_caps_and_formats_context() -> None:
             "extract_document_text for PDF/DOCX/PPTX):"
         )
         assert "- file-0.txt (" in rendered
-        assert str(root / "file-0.txt") in rendered
+        assert str((root / "file-0.txt").resolve()) in rendered
         assert format_referenced_files(()) == ""

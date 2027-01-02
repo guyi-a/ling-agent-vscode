@@ -168,7 +168,7 @@ test("replays captured ACP session events through the real server bridge", async
     ?.availableCommands as JsonObject[];
   assert.deepEqual(
     commands.map((command) => command.name),
-    ["compact", "rename", "context", "plan", "replay-command"],
+    ["compact", "rename", "context", "replay-command"],
   );
 
   const prompt = await send("session/prompt", {

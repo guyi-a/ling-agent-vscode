@@ -101,11 +101,6 @@ export const BUILTIN_COMMANDS: readonly AvailableCommand[] = [
     description: "Show context window usage breakdown",
     _meta: { "orca/context-report": "omp-v1" },
   },
-  {
-    name: "plan",
-    description: "Enter Plan mode and create a development plan",
-    input: { hint: "[task or technical design]" },
-  },
 ];
 
 /** Parse `/name [args]`; args keep internal newlines and are trimmed at the ends. */
@@ -135,10 +130,6 @@ export function isCompactCommandName(name: string): boolean {
 
 export function isContextCommandName(name: string): boolean {
   return name.toLowerCase() === "context";
-}
-
-export function isPlanCommandName(name: string): boolean {
-  return name.toLowerCase() === "plan";
 }
 
 function readOptionalBoolean(value: unknown): boolean | undefined {
@@ -253,25 +244,10 @@ function normalizeDescription(value: string): string {
   return collapsed.slice(0, MAX_COMMAND_DESCRIPTION).trimEnd();
 }
 
-function planBuiltinCommand(planMode: boolean): AvailableCommand {
-  if (planMode) {
-    return {
-      name: "plan",
-      description: "Exit plan mode",
-    };
-  }
-  return {
-    name: "plan",
-    description: "Enter Plan mode and create a development plan",
-    input: { hint: "[task or technical design]" },
-  };
-}
-
 /** Validate, reserve and dedupe commands before exposing ACP commands. */
 export function buildAvailableCommands(
   skills: readonly SkillSummary[],
   options: {
-    planMode?: boolean;
     commands?: readonly CommandSummary[];
   } = {},
 ): {
@@ -284,16 +260,12 @@ export function buildAvailableCommands(
   const commandNames = new Map<string, string>();
   const seen = new Set<string>();
   for (const builtin of BUILTIN_COMMANDS) {
-    const source =
-      builtin.name === "plan"
-        ? planBuiltinCommand(options.planMode === true)
-        : builtin;
-    const key = source.name.toLowerCase();
+    const key = builtin.name.toLowerCase();
     seen.add(key);
     commands.push({
-      ...source,
-      ...(source.input ? { input: { ...source.input } } : {}),
-      ...(source._meta ? { _meta: { ...source._meta } } : {}),
+      ...builtin,
+      ...(builtin.input ? { input: { ...builtin.input } } : {}),
+      ...(builtin._meta ? { _meta: { ...builtin._meta } } : {}),
     });
   }
   for (const command of options.commands ?? []) {

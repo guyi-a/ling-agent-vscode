@@ -361,14 +361,13 @@ class CodingAgent:
             if record is None:
                 raise ValueError(f"Unknown session: {session_id}")
 
-            tools = await self._create_tools_async(plan_mode=record.plan_mode)
+            tools = await self._create_tools_async()
             prompt = build_system_prompt(
                 self.workspace,
                 config=self.config,
                 tool_names=[tool.definition.name for tool in tools],
                 skills=self.skills,
                 global_memory_root=self.global_memory_root,
-                plan_mode=record.plan_mode,
             )
             self._record_context_components(prompt, tools)
             context = Context(system_prompt=prompt.system_prompt)
@@ -424,7 +423,7 @@ class CodingAgent:
         except Exception:
             pass
 
-    def _create_tools(self, plan_mode: bool = False):
+    def _create_tools(self):
         surface = current_surface()
         tools = [
             *create_file_tools(
@@ -488,20 +487,10 @@ class CodingAgent:
                     self.config,
                 )
             )
-        if plan_mode:
-            return [
-                tool
-                for tool in tools
-                if tool.definition.name not in {"write_file", "edit_file"}
-            ]
-        return [
-            tool
-            for tool in tools
-            if tool.definition.name not in {"create_plan", "update_plan"}
-        ]
+        return tools
 
-    async def _create_tools_async(self, plan_mode: bool = False):
-        tools = self._create_tools(plan_mode=plan_mode)
+    async def _create_tools_async(self):
+        tools = self._create_tools()
         tools.extend(
             await create_mcp_tools(
                 self.mcp_manager,
@@ -558,6 +547,8 @@ class CodingAgent:
         )
 
         async def configured_post_tool(event: PostToolUse) -> None:
+            if event.blocked:
+                return
             await self.hook_manager.post_tool_use(
                 session_id=session.session_id,
                 call=event.call,
@@ -1239,8 +1230,7 @@ class CodingAgent:
                 session.session_id,
                 session.run_id,
             )
-        plan_mode = session.plan_mode
-        tools = await self._create_tools_async(plan_mode=plan_mode)
+        tools = await self._create_tools_async()
         prompt = build_system_prompt(
             self.workspace,
             config=self.config,
@@ -1248,7 +1238,6 @@ class CodingAgent:
             skills=self.skills,
             global_memory_root=self.global_memory_root,
             active_paths=active_paths,
-            plan_mode=plan_mode,
         )
         self._record_context_components(prompt, tools)
         session.context.system_prompt = prompt.system_prompt
@@ -1354,15 +1343,6 @@ class CodingAgent:
 
     def cancel_subagent(self, call_id: str) -> bool:
         return self.subagents.cancel(call_id)
-
-    async def set_plan_mode(self, plan_mode: bool) -> bool:
-        session = await self._ensure_session()
-        await session.set_plan_mode(plan_mode)
-        return plan_mode
-
-    async def get_plan_mode(self) -> bool:
-        session = await self._ensure_session()
-        return session.plan_mode
 
     async def set_title(self, title: str) -> str:
         session = await self._ensure_session()

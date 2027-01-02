@@ -107,7 +107,6 @@ export type WebviewToHostMessage =
       api?: ApiProtocol;
       effort: EffortLevel;
       diffView: DiffView;
-      maxSteps: number;
       maxParallelTools: number;
       commandTimeoutSeconds: number;
       approvalTimeoutSeconds: number;
@@ -431,7 +430,6 @@ export function isWebviewToHostMessage(
             value.providers.every(isProviderView))) &&
         isEffortLevel(value.effort) &&
         isDiffView(value.diffView) &&
-        isPositiveInteger(value.maxSteps) &&
         isPositiveInteger(value.maxParallelTools) &&
         isPositiveNumber(value.commandTimeoutSeconds) &&
         isPositiveNumber(value.approvalTimeoutSeconds) &&
@@ -740,7 +738,6 @@ function isSettingsView(value: unknown): value is SettingsView {
     isApiProtocol(value.api) &&
     isEffortLevel(value.effort) &&
     isDiffView(value.diffView) &&
-    isPositiveInteger(value.maxSteps) &&
     isPositiveInteger(value.maxParallelTools) &&
     isPositiveNumber(value.commandTimeoutSeconds) &&
     isPositiveNumber(value.approvalTimeoutSeconds) &&

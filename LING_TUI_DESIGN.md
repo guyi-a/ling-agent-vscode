@@ -703,7 +703,6 @@ feedback/feedbackMode  拒绝审批时的反馈输入
   "baseUrl": "https://api.deepseek.com/v1",
   "api": "openai-completions",
   "effort": "high",
-  "maxSteps": 50,
   "maxParallelTools": 4,
   "commandTimeoutSeconds": 3600,
   "approvalTimeoutSeconds": 120,

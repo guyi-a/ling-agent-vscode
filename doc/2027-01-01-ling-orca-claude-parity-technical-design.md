@@ -734,7 +734,7 @@ Ling 主提示词（`ling/ling_agent/prompt.py` 等）：
 |---|---|---|
 | Steering inject | Orca generic custom ACP 不支持；bridge 继续 queue/等待 | 保持排队并在消息/状态中清晰反馈；不伪造 |
 | `/mcp` 面板 | Orca 仅在 capability 允许时显示 | 提供 Ling 工具/状态命令或文档；不占用冲突命令 |
-| Build/Plan 选择器 | `PLAN_MODE_AGENTS`/`interactionModes` 固定，custom ACP 固定 `GENERIC_ACP_DIALECT`，无法渲染 `NativeChatComposerPlanChip`（`× 规划`） | 已实现 `/plan` 文本命令近似与再次 `/plan` 退出；Plan 状态持久化；文档说明与 Claude 的差异 |
+| Build/Plan 选择器 | `PLAN_MODE_AGENTS`/`interactionModes` 固定，custom ACP 固定 `GENERIC_ACP_DIALECT`，无法渲染 `NativeChatComposerPlanChip`（`× 规划`） | 不保留 Plan 模式或 `/plan`；`create_plan`/`update_plan` 始终可用，代理按用户/项目约定自然写开发计划（2027-01-02 追加） |
 | Host `/compact` 与 `compactInstructions` | custom ACP 未声明 host compact | agent-owned `/compact` 命令 + sidecar 压缩（已确认 Orca 会透传） |
 | Orca visuals / linked project skills | custom ACP 无 `skillRoots`/profile；`instructionsInWorkspace: true` 使 visuals 不经 instructions 下发 | 已由 Ling CLI/sidecar 桥接 Orca 打包的 `orca-chat-visuals` 与 per-chat scratch（`ORCA_CHAT_SCRATCH_DIR`），支持 `::orca-visual`；其他 Orca packaged/linked project skills 仍不自动加载；不改 Orca（见第 24 节） |
 | Prompt suggestions / 自动命名任务 | custom ACP 无 Ling 自己的建议/命名协议通道；Orca 宿主可为 ACP 聊天提供 opt-in fallback 预测（默认关，使用其他已启用预测 agent） | `session_info_update` 提供标题；不实现 Ling 侧建议；用户可在 Orca 开启「为其他智能体建议下一条提示词」 |
@@ -894,3 +894,33 @@ Ling 主提示词（`ling/ling_agent/prompt.py` 等）：
 - **Skill 与提示词**：`skills.py` 的 `load_skills` 增加 `orca_root`（优先级 builtin > Orca packaged > global > workspace），并支持 YAML 纯量多行 description；`skill_available_on_surface` 仅当 Orca surface 且 skill root + scratch 都有效时暴露 `orca-chat-visuals`（非 Orca 隐藏）。`prompt.py` 在该 skill 可见且非 Plan 模式时注入 `## Orca chat visuals` 策略，给出 scratch 绝对路径并重申 `load_skill`、`::orca-visual` 与禁止 `html type="renderer"`，模型无需运行 `printenv`。`inline-visualization` 在 Orca 继续隐藏。
 - **写入沙箱与审批**：`Workspace` 新增 `extra_write_roots` 与 `resolve_write`（相对路径保持原沙箱；绝对路径仅允许落在 extra root，symlink 按 resolve 后校验）；`write_file`/`edit_file`、`_previous_content`/`_find_start_line`、`derive_effect`、`read_guard` 均改用 `resolve_write`，`write_text`/`replace_text` 对工作区外路径输出绝对路径。`read_file` 把 skill roots 与 scratch 加入 `extra_read_roots`；scratch 写入不进入工作区 change ledger，仍按当前审批模式（manual 弹 diff/路径审批、accept-write/auto 按原策略）。`orca.py` 仅接受绝对且存在的 scratch 目录，并要求 Orca packaged skill 文件存在才启用。
 - **验证**：新增 Python `test_ling_agent_orca_visuals.py` 6 项（多行 frontmatter/加载优先级/技能可用性、scratch 写入与越界/符号链接拒绝、工具/effect、提示词条件注入、CodingAgent 与 SessionService 接线）；`ling-cli/src/tests/config.test.ts` 增加 Orca env 推导与 surface 隔离测试。未修改 Orca；真实 Orca UI 验收需新建 Ling 会话或重启以加载新 sidecar/CLI 进程。
+
+## 25. 移除默认模型步数上限与 Windows CI 修复（2027-01-02 追加，已实现）
+
+- **决策**：用户要求去掉默认的 50 步调用限制。主代理与 explore 子代理默认都不再设置步数上限，运行到模型自然停止或用户取消；仅保留显式高级/eval 入口（`Agent(max_steps=N)`、`HarnessConfig(agent_max_steps=N)` / `LING_MAX_STEPS=N`）。
+- **实现**：
+  - 核心：`ling_core/agent.py` 的 `max_steps` 改为 `int | None = None`，`None` 时循环无上限；显式正整数仍沿用 `AgentLoopLimitError` 行为。
+  - 配置/sidecar：`HarnessConfig.agent_max_steps` 与 `subagent_max_steps` 默认 `None`（仅显式设置时校验 ≥1）；`ling_rpc/sessions.py` 将 `LING_MAX_STEPS` 解析为可选正整数（空/invalid/≤0 → `None`，不再限制上限 100）。
+  - CLI：移除 `LingConfig.maxSteps`、`CONFIG_FIELDS.maxSteps`、`serializeConfigRecord` 字段及 `LING_MAX_STEPS` 注入；继续在 `CLEARED_ENV` 清除该环境变量。旧配置残留 `maxSteps` 被忽略。
+  - VS Code：从 `LingSettings`/默认设置/规范化/序列化、`SettingsView`/`SettingsInput`、webview Settings 面板、`SidecarClient` env、transport 校验与扩展映射移除 `maxSteps`；`SidecarClient` 仍清除继承的 `LING_MAX_STEPS`。旧记录中的 `maxSteps` 被忽略。
+  - 本地配置：清理 `~/.config/ling-agent/config.json` 中遗留的 `maxSteps: 50`。
+- **Windows CI 修复**（同批次提交 `d63d673` 触发的 Linux/macOS 通过、Windows 3 项失败）：
+  - `command_process.py` 的 PowerShell 包装在命令后传播 `$LASTEXITCODE`，使原生命令及 hook `exit 2` 退出码可靠返回；
+  - 测试补齐 Windows `USERPROFILE` 隔离、路径 `.resolve()`/`.as_posix()` 跨平台比较、Windows 跳过 POSIX `0600` mode 断言。
+- **验证**：新增 `test_agent_has_no_default_step_limit`（55 步后完成）、`test_harness_config_has_no_default_step_limit`；Python 全量 `676 passed, 3 skipped`；`ling-cli` `190 passed`；`ling-vscode` `Ran 94 tests OK` + typecheck/extension/webview build 通过；`ACP SMOKE PASSED`；sidecar 重建一致 SHA-256 `7e66fa7fce5d23d445651660fbeb7696a0b42106916be480e586dcad9c504c85`；`ling-cli/dist/config.js` SHA-256 `1a4164c4388c8a00f26416a345cc65b775d31f3f090a84459265de222fdfcf86`。未修改 Orca。
+
+## 26. 预审批拒绝工具时间线收口（2027-01-02 追加，已实现）
+
+- **问题**：`Session._pre_tool_hook` 在工具执行前已经提交 `ToolExecutionStarted`，但被 `read_guard`、工作区 `pre_tool_use` hook 或审批拒绝时，`ling_core.Agent._execute_tool` 直接返回错误 `ToolResultMessage` 且不触发 `PostToolUse`；`Session` 依赖 `PostToolUse` 提交 `ToolResultCommitted`，导致 timeline 中该工具永久停留在 `running`，Orca 工具卡显示「正在编辑 …」而不是失败态（如未先读文件的 `edit_file` 被 read guard 拒绝）。
+- **实现**：`PostToolUse` 增加 `blocked: bool = False`；`Agent._execute_tool` 在 PreToolUse 拒绝或 PreToolUse hook 异常时向 hook registry 发送 `PostToolUse(blocked=True, is_error=True, output=错误文案)`，并忽略 post hook 对 blocked 输出的改写。`Session._post_tool_hook` 借助新增 `_tool_result_ids` 去重：审批拒绝/中断已由 `SessionApprovalHandler` 提交结果时不再重复提交，未提交过（read guard / 配置 pre hook）则补交失败 `ToolResultCommitted`。`create_spill_hook` 与 `ConfiguredHooks.post_tool_use` 跳过 blocked 事件，保持既有 post hook 语义；`Session` 在 run 开始/结束时清空结果 id 集合。
+- **验证**：`ling_core` 测试确认 blocked PostToolUse 不改写拒绝错误；`CodingAgent` 集成测试确认未读文件 `edit_file` 被拒绝后 timeline 工具状态为 `failed` 且只提交一条 `ToolResultCommitted`；Python 全量 `676 passed, 3 skipped`；sidecar 重建一致 SHA-256 `e0885da34595f80e5fa899b7841bcb5f90630f6908e98a2df0c9c817fb320602`；未修改 Orca。
+
+## 27. 移除 Plan 模式与 `/plan`（2027-01-02 追加，已实现）
+
+- **决策**：用户实测认为独立 Plan 模式没有必要，代理已经了解其开发计划风格，不需要输入 `/plan` 才能规划。取消 Plan 模式及 `/plan` 入口，让代理在普通会话中按需使用 `create_plan`/`update_plan`（或普通文件工具）写开发计划。
+- **实现**：
+  - 提示词/代理：删除 `PLAN_MODE_POLICY`、`build_system_prompt` 的 `plan_mode` 参数及 `## Plan mode` 段落；`CodingAgent` 不再过滤 `write_file`/`edit_file`，也不再隐藏 `create_plan`/`update_plan`，计划工具与文件编辑工具始终同时可用；`create_plan`/`update_plan` 描述改为普通“用户要求写计划时保存/修订”的语义；Orca visuals 策略不再受 Plan 模式限制。
+  - 会话/存储/RPC：删除 `SessionRecord.plan_mode`、`Session.set_plan_mode`、`SessionService._plan_mode`/`set_plan_mode`、`session.setPlanMode` RPC 及所有 snapshot/queued prompt/history 的 `planMode` 字段；旧数据库残留列忽略，新库不再创建该列。保留 `PlanStore`、`create_plan`/`update_plan` 工具、VS Code 计划文件 CodeLens 与 Orca 计划文档卡片更新。
+  - ACP/CLI：删除内置 `/plan` 命令、`isPlanCommandName`、`planMode` 状态/恢复/处理与 `session.setPlanMode` 调用；`/plan` 输入不再被识别为内置命令（会作为普通 prompt 处理）。旧 sidecar 的 `planMode` 快照字段被忽略。
+  - Eval/文档：移除 prompt baseline/eval 的 `plan_mode` fixture/场景，更新 README、AGENTS、ling-cli/ling-vscode README 与 CHANGELOG。
+- **验证**：Python 全量 `675 passed, 3 skipped`；`ling-cli` `187 passed`；`ling-vscode` typecheck/extension/webview build 与 sidecar 测试通过；`prompt_eval` 离线全通过；`ACP SMOKE PASSED`；sidecar 重建一致 SHA-256 `43a04c6b01b1e3125bd51b25f8f078fb41fd5c36f4fd5fd1636cd83be8fcb6df`；未修改 Orca。

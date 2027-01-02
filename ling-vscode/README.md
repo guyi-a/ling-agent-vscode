@@ -161,7 +161,7 @@ Switch modes from the mode button at the bottom-right of the composer, or press 
 - **Edit automatically**: file edits/writes are allowed without approval; commands follow the same whitelist/approval behavior as Manual.
 - **Auto**: no approvals at all (file edits, commands, and other tools all run without prompting); workspace path checks and Computer Use policy hard denies still apply.
 
-Plan mode is currently exposed as an Orca/ACP `/plan` slash command (a session state separate from approval modes) while the VS Code plan UI is not yet updated.
+There is no separate Plan mode or `/plan` toggle: `create_plan`/`update_plan` are always available alongside file edit tools, and the agent writes development plans under `.agents/plans/` when asked.
 
 Approval mode is saved per session; a new session starts in Manual.
 
@@ -297,7 +297,7 @@ argument-hint: "[path] [--fix]"
 Review $1 in detail. Focus on $ARGUMENTS.
 ```
 
-`description` falls back to the first non-empty body line; `argument-hint` is shown in the Orca/ACP and TUI slash menus. Bodies support `$ARGUMENTS`, `${ARGUMENTS}`, `$1`, and `${2}`; without placeholders the expanded prompt includes `User arguments:`. Commands are prompt templates only—they never run shell commands or change approval/Plan rules.
+`description` falls back to the first non-empty body line; `argument-hint` is shown in the Orca/ACP and TUI slash menus. Bodies support `$ARGUMENTS`, `${ARGUMENTS}`, `$1`, and `${2}`; without placeholders the expanded prompt includes `User arguments:`. Commands are prompt templates only—they never run shell commands or change approval rules.
 
 Built-in command names such as `help`, `compact`, `plan`, `context`, and `rename` are reserved and skipped with a diagnostic, as are malformed, empty, oversized, or unreadable files. Explicit `/name args` resolves built-in > custom command > same-name skill; a skill shadowed by a command remains available to the model through `load_skill`. Invalid files are skipped without affecting other commands.
 
@@ -375,7 +375,6 @@ Click the gear at the top-right of Chat to open Settings:
 | API Base URL | `https://api.deepseek.com/v1` | Endpoint; Anthropic defaults to `https://api.deepseek.com/anthropic` |
 | Reasoning effort | `High` | Low / Medium / High / Extra high / Max |
 | Diff view | Inline | Or Side by side |
-| Max steps per message | 50 | 1–100 |
 | Parallel tools | 4 | 1–16 |
 | Command timeout | 3600s | 1–3600 |
 | Approval timeout | 120s | 1–3600 |

@@ -36,6 +36,7 @@ class PostToolUse(HookEvent):
     context: ToolContext
     is_error: bool = False
     details: Any | None = None
+    blocked: bool = False
     stage: ClassVar[str] = "post_tool_use"
 
 
@@ -125,8 +126,10 @@ class HookRegistry:
                 )
 
             decisions.append(decision)
-            if isinstance(event, PostToolUse) and isinstance(
-                decision, PostToolUseDecision
+            if (
+                isinstance(event, PostToolUse)
+                and isinstance(decision, PostToolUseDecision)
+                and not event.blocked
             ):
                 # Later PostToolUse hooks observe the replaced output.
                 event.output = decision.output

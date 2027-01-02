@@ -233,7 +233,7 @@ test("clears shell overrides and does not mutate process.env", () => {
     );
     assert.equal(env.LING_API_KEY, "real-key");
     assert.equal(env.LING_MODEL, "cli-model");
-    assert.equal(env.LING_MAX_STEPS, "7");
+    assert.equal(env.LING_MAX_STEPS, undefined);
     assert.equal(env.LING_CONTEXT_WINDOW_TOKENS, "200000");
     assert.equal(env.LING_STORAGE_ROOT, undefined);
     assert.equal(env.PYTHONUTF8, "1");

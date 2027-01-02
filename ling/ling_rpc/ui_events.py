@@ -38,7 +38,6 @@ def snapshot_to_ui(
     snapshot: TimelineSnapshot,
     *,
     approval_mode: str | None = None,
-    plan_mode: bool | None = None,
     pending_questions: Sequence[QuestionRequest] | None = None,
     queued_messages: Sequence[dict[str, Any]] | None = None,
     background_tasks: Sequence[dict[str, Any]] | None = None,
@@ -233,8 +232,6 @@ def snapshot_to_ui(
     }
     if approval_mode is not None:
         result["approvalMode"] = approval_mode
-    if plan_mode is not None:
-        result["planMode"] = plan_mode
     if title is not None:
         result["title"] = title
     return result
@@ -248,7 +245,6 @@ class RpcEventSink:
         emit: EmitUiEvent,
         *,
         approval_mode: Callable[[], str] | None = None,
-        plan_mode: Callable[[], bool] | None = None,
         queued_messages: Callable[[], list[dict[str, Any]]] | None = None,
         background_tasks: (
             Callable[[], Awaitable[list[dict[str, Any]]]] | None
@@ -260,7 +256,6 @@ class RpcEventSink:
     ) -> None:
         self._emit = emit
         self._approval_mode = approval_mode
-        self._plan_mode = plan_mode
         self._queued_messages = queued_messages
         self._background_tasks = background_tasks
         self._computer_session = computer_session
@@ -279,9 +274,6 @@ class RpcEventSink:
         projector = self._projector_for(envelope.session_id)
         projector.push_committed(envelope)
         mode = self._approval_mode() if self._approval_mode is not None else None
-        plan_mode = (
-            self._plan_mode() if self._plan_mode is not None else None
-        )
         queued = (
             self._queued_messages()
             if self._queued_messages is not None
@@ -295,7 +287,6 @@ class RpcEventSink:
         snapshot = snapshot_to_ui(
             projector.snapshot(),
             approval_mode=mode,
-            plan_mode=plan_mode,
             queued_messages=queued,
             background_tasks=tasks,
             computer_session=(

@@ -1439,87 +1439,6 @@ class LingRpcSessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(committed[-1].event, RunStopped)
             self.assertEqual(committed[-1].event.status, "aborted")
 
-    async def test_rpc_set_plan_mode_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            emitted: list[dict[str, Any]] = []
-
-            async def emit(event: dict[str, Any]) -> None:
-                emitted.append(event)
-
-            service = SessionService(
-                emit,
-                model=MODEL,
-                stream_fn=ScriptedStreams([]),
-                storage_root=root / "state",
-            )
-            server = JsonRpcServer(
-                stdout=io.StringIO(),
-                stderr=io.StringIO(),
-                sessions=service,
-            )
-
-            try:
-                applied = await server.handle_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "session.setPlanMode",
-                        "params": {"planMode": True},
-                    }
-                )
-                self.assertEqual(applied["result"], {"planMode": True})
-
-                snapshot = await server.handle_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "session.snapshot",
-                        "params": {},
-                    }
-                )
-                self.assertEqual(snapshot["result"]["planMode"], True)
-
-                invalid = await server.handle_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 3,
-                        "method": "session.setPlanMode",
-                        "params": {"planMode": "true"},
-                    }
-                )
-                self.assertEqual(invalid["error"]["code"], -32602)
-
-                missing = await server.handle_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 4,
-                        "method": "session.setPlanMode",
-                        "params": {},
-                    }
-                )
-                self.assertEqual(missing["error"]["code"], -32602)
-
-                await server.handle_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 5,
-                        "method": "session.new",
-                        "params": {},
-                    }
-                )
-                reset = await server.handle_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 6,
-                        "method": "session.snapshot",
-                        "params": {},
-                    }
-                )
-                self.assertEqual(reset["result"]["planMode"], False)
-            finally:
-                await service.close()
-
     async def test_rpc_set_mode_validation(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -2638,7 +2557,6 @@ class LingRpcSessionTests(unittest.IsolatedAsyncioTestCase):
                 source_id = service._session_id
                 assert source_id is not None
                 await service.set_approval_mode(ApprovalMode.AUTO)
-                await service.set_plan_mode(True)
                 await service.rename_session("Original title")
                 source_events = await service._history_store.load_committed(
                     source_id
@@ -2724,7 +2642,7 @@ class LingRpcSessionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(opened["sessionId"], forked_id)
                 self.assertEqual(opened["approvalMode"], "auto")
-                self.assertTrue(opened["planMode"])
+                self.assertNotIn("planMode", opened)
                 copied_messages = [
                     entry["message"]["content"]
                     for entry in opened["entries"]
@@ -3200,6 +3118,28 @@ class LingRpcSessionTests(unittest.IsolatedAsyncioTestCase):
                     )
                 finally:
                     await service.close()
+
+    async def test_harness_config_has_no_default_step_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            async def emit(_event: dict[str, Any]) -> None:
+                return None
+
+            with patch.dict(os.environ, {"LING_MAX_STEPS": ""}):
+                service = SessionService(
+                    emit,
+                    model=MODEL,
+                    stream_fn=ScriptedStreams([]),
+                    storage_root=root / "state",
+                )
+            try:
+                self.assertIsNone(service._config.agent_max_steps)
+                self.assertIsNone(service._config.subagent_max_steps)
+                self.assertIsNone(HarnessConfig().agent_max_steps)
+                self.assertIsNone(HarnessConfig().subagent_max_steps)
+            finally:
+                await service.close()
 
     async def test_harness_config_from_env(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

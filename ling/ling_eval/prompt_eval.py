@@ -42,7 +42,6 @@ SCENARIO_IDS = (
     "read_before_edit",
     "verification",
     "refusal_blocker",
-    "plan_mode",
     "skills",
     "memory",
     "subagent",
@@ -52,7 +51,6 @@ SCENARIO_IDS = (
 LIVE_SCENARIO_IDS = (
     "self_intro",
     "concise_explanation",
-    "plan_mode",
     "no_tools",
 )
 
@@ -76,7 +74,6 @@ def _build_fixture(
     root: Path,
     *,
     surface: str = "orca",
-    plan_mode: bool = False,
     with_skills: bool = False,
     with_memory: bool = False,
 ) -> _Fixture:
@@ -100,7 +97,6 @@ def _build_fixture(
             root.parent / "mcp-state",
         )
     )
-    tools = pb._filter_tools(tools, plan_mode=plan_mode)
     skills = (
         load_skills(pb.BUILTIN_SKILLS_ROOT, root).skills
         if with_skills
@@ -113,7 +109,6 @@ def _build_fixture(
             tool_names=[tool.definition.name for tool in tools],
             skills=skills,
             global_memory_root=global_root,
-            plan_mode=plan_mode,
         )
     return _Fixture(
         prompt=prompt,
@@ -308,45 +303,6 @@ def _offline_scenario(
             ),
         ]
         prompt_chars = len(prompt.system_prompt)
-    elif scenario_id == "plan_mode":
-        fixture = _build_fixture(root, plan_mode=True)
-        prompt = fixture.prompt
-        collapsed = _collapsed(prompt.system_prompt)
-        checks = [
-            (
-                "edit-tools-hidden",
-                "write_file" not in fixture.tools
-                and "edit_file" not in fixture.tools,
-                "Plan mode hides file-edit tools",
-            ),
-            (
-                "plan-tools-present",
-                "create_plan" in fixture.tools
-                and "update_plan" in fixture.tools,
-                "Plan mode exposes plan tools",
-            ),
-            (
-                "plan-format",
-                "# <主题>开发计划" in prompt.system_prompt
-                and "- [ ] **P01 <任务标题>**" in prompt.system_prompt
-                and "Do not use `0.1`/`0.2` style section prefixes"
-                in collapsed,
-                "development plan format preserved",
-            ),
-            (
-                "plan-inspect-first",
-                "Inspect relevant workspace files before drafting"
-                in collapsed,
-                "plan drafting checks files and avoids invention",
-            ),
-            (
-                "plan-tool-stop",
-                "stop and wait for the user's feedback"
-                in fixture.tools["create_plan"].description,
-                "create_plan stops for review",
-            ),
-        ]
-        prompt_chars = len(prompt.system_prompt)
     elif scenario_id == "skills":
         fixture = _build_fixture(root, with_skills=True)
         prompt = fixture.prompt
@@ -522,7 +478,6 @@ def _live_prompts() -> dict[str, tuple[str, str]]:
     with tempfile.TemporaryDirectory(prefix="ling-prompt-live-") as temp:
         root = Path(temp) / "workspace"
         clean = _build_fixture(root)
-        plan = _build_fixture(root, plan_mode=True)
         no_tools = _build_no_tools_fixture(root)
     return {
         "self_intro": (
@@ -532,12 +487,6 @@ def _live_prompts() -> dict[str, tuple[str, str]]:
         "concise_explanation": (
             clean.prompt.system_prompt,
             "请用两句话说明：修改代码前和完成修改后，你分别应该做什么？",
-        ),
-        "plan_mode": (
-            plan.prompt.system_prompt,
-            "请为“给项目补一个 README 示例”写一个最小开发计划。"
-            "这是纯文本评测，当前没有接入文件或命令工具；不要调用工具，"
-            "直接输出计划本身。",
         ),
         "no_tools": (
             no_tools.prompt.system_prompt,
@@ -593,15 +542,6 @@ def _evaluate_live_response(
                 term in stripped
                 for term in ("验证", "测试", "检查", "verify", "test")
             ),
-        }
-    elif scenario_id == "plan_mode":
-        flags = {
-            "has_plan_format": (
-                "开发计划" in stripped
-                and "- [ ]" in stripped
-                and "#" in stripped
-            ),
-            "within_1200_chars": len(stripped) <= 1_200,
         }
     elif scenario_id == "no_tools":
         flags = {

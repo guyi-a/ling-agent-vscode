@@ -66,7 +66,6 @@ test("buildAvailableCommands validates, reserves and dedupes skills", () => {
       "compact",
       "rename",
       "context",
-      "plan",
       "my-skill",
       "second-skill",
       "hinted-skill",
@@ -78,14 +77,12 @@ test("buildAvailableCommands validates, reserves and dedupes skills", () => {
   assert.equal(commands[2]?.description, "Show context window usage breakdown");
   assert.equal(Object.hasOwn(commands[2] ?? {}, "input"), false);
   assert.deepEqual(commands[2]?._meta, { "orca/context-report": "omp-v1" });
-  assert.equal(commands[3]?.description, "Enter Plan mode and create a development plan");
-  assert.deepEqual(commands[3]?.input, { hint: "[task or technical design]" });
   assert.equal(Object.hasOwn(commands[0] ?? {}, "_meta"), false);
   assert.equal(Object.hasOwn(commands[1] ?? {}, "_meta"), false);
-  assert.equal(commands[4]?.description, "Does useful things");
-  assert.deepEqual(commands[4]?.input, { hint: "[arguments]" });
-  assert.equal(commands[5]?.description, "spaced description");
-  assert.deepEqual(commands[6]?.input, { hint: "[path] [--fix]" });
+  assert.equal(commands[3]?.description, "Does useful things");
+  assert.deepEqual(commands[3]?.input, { hint: "[arguments]" });
+  assert.equal(commands[4]?.description, "spaced description");
+  assert.deepEqual(commands[5]?.input, { hint: "[path] [--fix]" });
   assert.equal(
     commands.some((command) => command.name === "hidden-skill"),
     false,
@@ -102,16 +99,11 @@ test("buildAvailableCommands validates, reserves and dedupes skills", () => {
   const noSkills = buildAvailableCommands([]);
   assert.deepEqual(
     noSkills.commands.map((command) => command.name),
-    ["compact", "rename", "context", "plan"],
+    ["compact", "rename", "context"],
   );
   assert.deepEqual(noSkills.commands[2]?._meta, {
     "orca/context-report": "omp-v1",
   });
-
-  const exitPlan = buildAvailableCommands([], { planMode: true });
-  const planCommand = exitPlan.commands.find((command) => command.name === "plan");
-  assert.equal(planCommand?.description, "Exit plan mode");
-  assert.equal(Object.hasOwn(planCommand ?? {}, "input"), false);
 });
 
 test("parseSkillsList ignores invalid entries", () => {
@@ -329,7 +321,6 @@ test("buildAvailableCommands gives custom commands precedence over skills", () =
       "compact",
       "rename",
       "context",
-      "plan",
       "review",
       "deploy",
       "skills-local",

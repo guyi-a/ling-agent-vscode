@@ -138,7 +138,6 @@ export interface SessionSnapshot {
   runs?: RunInfo[];
   readOnly?: boolean;
   approvalMode?: string;
-  planMode?: boolean;
   title?: string | null;
 }
 

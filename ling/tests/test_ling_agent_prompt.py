@@ -291,7 +291,6 @@ def test_prompt_keeps_stable_core_prefix_before_dynamic_context() -> None:
             dynamic = build_system_prompt(
                 workspace,
                 skills=(skill,),
-                plan_mode=True,
             )
 
     marker = "\n\n## Environment\n"
@@ -311,33 +310,21 @@ def test_prompt_keeps_stable_core_prefix_before_dynamic_context() -> None:
     assert "Project instructions" not in base_prefix
     assert "## Environment" not in base_prefix
     assert "## Orca native chat" not in base_prefix
-    assert "## Plan mode" not in base_prefix
     assert "## Tools" not in base_prefix
     assert "## Environment" in baseline.system_prompt
     assert "## Orca native chat" in dynamic.system_prompt
-    assert "## Plan mode" in dynamic.system_prompt
     assert "Be brief." in dynamic.system_prompt
     assert "Project rule." in dynamic.system_prompt
 
 
-def test_prompt_adds_plan_mode_policy_and_develop_plan_format() -> None:
+def test_prompt_has_no_plan_mode_policy() -> None:
     with tempfile.TemporaryDirectory() as temp:
         workspace = Workspace(Path(temp))
-        normal = build_system_prompt(workspace)
-        plan = build_system_prompt(workspace, plan_mode=True)
+        prompt = build_system_prompt(workspace)
 
-    assert "## Plan mode" not in normal.system_prompt
-    assert "Plan mode does not expose MCP" not in normal.system_prompt
-    assert "plan" not in normal.sources
-    assert "## Plan mode" in plan.system_prompt
-    collapsed = " ".join(plan.system_prompt.split())
-    assert "development plan, not a technical design" in collapsed
-    assert "# <主题>开发计划" in plan.system_prompt
-    assert "## 1. <阶段名称>" in plan.system_prompt
-    assert "- [ ] **P01 <任务标题>**" in plan.system_prompt
-    assert "Do not use `0.1`/`0.2` style section prefixes" in collapsed
-    assert "`write_file` and `edit_file` are unavailable" in plan.system_prompt
-    assert "plan" in plan.sources
+    assert "## Plan mode" not in prompt.system_prompt
+    assert "Plan mode does not expose MCP" not in prompt.system_prompt
+    assert "plan" not in prompt.sources
 
 
 def test_prompt_emphasizes_inline_visualization() -> None:

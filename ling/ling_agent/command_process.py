@@ -511,7 +511,9 @@ async def start_command_process(
     if os.name == "nt":
         powershell = (
             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "
+            "$global:LASTEXITCODE = 0; "
             + command
+            + "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"
         )
         args = [
             "powershell.exe",

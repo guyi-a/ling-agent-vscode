@@ -126,9 +126,10 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
             definition=Tool(
                 name="create_plan",
                 description=(
-                    "Save a development plan under .agents/plans for the "
-                    "user to review. Use this in Plan mode, then stop and "
-                    "wait for the user's feedback before implementing."
+                    "Save a development plan under .agents/plans when the "
+                    "user asks for a plan. Follow the user's and project's "
+                    "plan conventions, then stop and wait for the user's "
+                    "feedback before implementing."
                 ),
                 parameters={
                     "type": "object",
@@ -145,8 +146,8 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
             definition=Tool(
                 name="update_plan",
                 description=(
-                    "Revise the saved development plan during the current "
-                    "Plan mode session."
+                    "Revise the saved development plan when the user gives "
+                    "feedback."
                 ),
                 parameters={
                     "type": "object",

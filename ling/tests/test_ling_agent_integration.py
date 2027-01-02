@@ -277,11 +277,30 @@ async def _blind_edit_is_rejected_before_approval(root: Path) -> None:
     )
     try:
         await coding.prompt("edit README.md")
+        session = coding.session
+        assert session is not None
+        session_id = session.session_id
+        snapshot = await coding.timeline_snapshot()
     finally:
         await coding.close()
 
     assert (workspace / "README.md").read_text(encoding="utf-8") == "old\n"
     assert approvals.requests == []
+    tools = [item for item in snapshot.items if item.kind == "tool"]
+    assert [item.status for item in tools] == ["failed"]
+    assert "has not been read" in (tools[0].error or "")
+    store = SQLiteSessionStore(state / "sessions.db")
+    try:
+        events = await store.load_committed(session_id)
+    finally:
+        await store.close()
+    tool_results = [
+        envelope.event
+        for envelope in events
+        if type(envelope.event).__name__ == "ToolResultCommitted"
+    ]
+    assert len(tool_results) == 1
+    assert tool_results[0].result.is_error
 
 
 async def _close_pending_approval(root: Path) -> None:

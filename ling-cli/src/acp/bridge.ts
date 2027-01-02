@@ -41,7 +41,6 @@ import {
   formatSkillPrompt,
   isCompactCommandName,
   isContextCommandName,
-  isPlanCommandName,
   isRenameCommandName,
   locateSlashCommand,
   parseCommandsList,
@@ -466,7 +465,6 @@ export class AcpSessionBridge {
   private commandsUnavailableLogged = false;
   private disposed = false;
   private mode: ApprovalMode;
-  private planMode = false;
   private effort: Effort;
   private effortExplicit = false;
   private model: ModelSelection;
@@ -516,10 +514,6 @@ export class AcpSessionBridge {
     return this.mode;
   }
 
-  get planModeEnabled(): boolean {
-    return this.planMode;
-  }
-
   get effortLevel(): Effort {
     return this.effort;
   }
@@ -541,7 +535,6 @@ export class AcpSessionBridge {
     this.usageRequestSeq += 1;
     this.usageUnavailable = false;
     this.busy = false;
-    this.planMode = false;
     this.emittedPlanToolCallIds.clear();
     this.orcaChildren.clear();
     this.subagentLabels.clear();
@@ -620,9 +613,6 @@ export class AcpSessionBridge {
         if (isApprovalMode(approvalMode)) {
           this.mode = approvalMode;
         }
-        if (snapshot.planMode === true) {
-          this.planMode = true;
-        }
       } else {
         // Start from a clean conversation: ACP clients create one session per chat.
         await client.call(
@@ -696,16 +686,6 @@ export class AcpSessionBridge {
           }
           return await this.runContextPrompt();
         }
-        if (isPlanCommandName(command.name)) {
-          if (images.length > 0) {
-            throw new Error("plan does not accept image attachments");
-          }
-          return await this.runPlanPrompt(
-            command.args,
-            prefix,
-            displayText,
-          );
-        }
         const customCommandName = this.customCommandNames.get(
           command.name.toLowerCase(),
         );
@@ -768,56 +748,9 @@ export class AcpSessionBridge {
       isCompactCommandName(name) ||
       isRenameCommandName(name) ||
       isContextCommandName(name) ||
-      isPlanCommandName(name) ||
       this.customCommandNames.has(name.toLowerCase()) ||
       this.skillNames.has(name.toLowerCase())
     );
-  }
-
-  private async setPlanMode(enabled: boolean): Promise<boolean> {
-    const client = this.requireClient();
-    try {
-      await client.call(
-        "session.setPlanMode",
-        { planMode: enabled },
-        20_000,
-      );
-      this.planMode = enabled;
-      await this.refreshAvailableCommands();
-      return true;
-    } catch (cause) {
-      this.emitAssistantNotice(
-        `Unable to change plan mode: ${
-          cause instanceof Error ? cause.message : String(cause)
-        }`,
-      );
-      return false;
-    }
-  }
-
-  private async runPlanPrompt(
-    args: string,
-    prefix: string,
-    displayText: string,
-  ): Promise<StopReason> {
-    const task = args.trim();
-    if (!task) {
-      const next = !this.planMode;
-      if (!(await this.setPlanMode(next))) {
-        return "refusal";
-      }
-      this.emitAssistantNotice(
-        next
-          ? "Plan mode enabled. Describe the task or reference the technical design; send /plan again to exit."
-          : "Plan mode disabled.",
-      );
-      return "end_turn";
-    }
-    if (!this.planMode && !(await this.setPlanMode(true))) {
-      return "refusal";
-    }
-    const prompt = prefix ? `${prefix}\n\n${task}` : task;
-    return await this.sendPrompt(prompt, [], displayText);
   }
 
   private async sendPrompt(
@@ -1466,7 +1399,6 @@ export class AcpSessionBridge {
     const { commands, skillNames, commandNames } = buildAvailableCommands(
       skills,
       {
-        planMode: this.planMode,
         commands: customCommands,
       },
     );

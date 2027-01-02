@@ -70,7 +70,6 @@ export interface LingConfig {
   api?: string;
   provider?: string;
   effort?: string;
-  maxSteps?: number;
   maxParallelTools?: number;
   commandTimeoutSeconds?: number;
   approvalTimeoutSeconds?: number;
@@ -600,7 +599,6 @@ export function normalizeConfig(
     api: selectedProvider.api,
     provider: selectedProvider.id,
     effort,
-    maxSteps: source.maxSteps,
     maxParallelTools: source.maxParallelTools,
     commandTimeoutSeconds: source.commandTimeoutSeconds,
     approvalTimeoutSeconds: source.approvalTimeoutSeconds,
@@ -673,7 +671,6 @@ export function serializeConfigRecord(config: LingConfig): Record<string, unknow
     effort: normalized.effort,
   };
   for (const key of [
-    "maxSteps",
     "maxParallelTools",
     "commandTimeoutSeconds",
     "approvalTimeoutSeconds",
@@ -1125,7 +1122,6 @@ export function buildSidecarEnv(
   if (selection.supportsVision !== undefined) {
     env.LING_SUPPORTS_VISION = selection.supportsVision ? "1" : "0";
   }
-  setIf(env, "LING_MAX_STEPS", normalized.maxSteps);
   setIf(env, "LING_MAX_PARALLEL_TOOLS", normalized.maxParallelTools);
   setIf(
     env,

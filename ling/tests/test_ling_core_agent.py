@@ -44,6 +44,8 @@ from ling_core.hooks import (
 )
 from ling_core.tools import AgentTool, ToolExecution
 
+from ling_agent import HarnessConfig
+
 MODEL = Model(
     id="test-model",
     provider="test",
@@ -477,6 +479,33 @@ def test_agent_loop_limit() -> None:
         raise AssertionError("Expected AgentLoopLimitError")
 
 
+def test_agent_has_no_default_step_limit() -> None:
+    repeated = _assistant(
+        [ToolCall(id="call_1", name="echo", arguments={"value": "again"})],
+        stop_reason="tool_use",
+    )
+    streams = ScriptedStreams(
+        [repeated] * 55 + [_assistant([TextContent("done")])]
+    )
+    agent = Agent(
+        model=MODEL,
+        stream_fn=streams,
+        tools=[
+            AgentTool(
+                definition=Tool(name="echo", description="Echo."),
+                handler=lambda call, context: call.arguments["value"],
+            )
+        ],
+    )
+
+    result = asyncio.run(agent.run("loop"))
+
+    assert result.content == [TextContent("done")]
+    assert len(streams.contexts) == 56
+    assert HarnessConfig().agent_max_steps is None
+    assert HarnessConfig().subagent_max_steps is None
+
+
 def test_agent_accepts_async_event_handler() -> None:
     seen: list[AssistantMessageEvent] = []
 
@@ -551,10 +580,13 @@ def test_pre_and_post_tool_hooks() -> None:
         return PreToolUseDecision(allowed=True)
 
     hooks.register(PreToolUse, pre_tool)
-    hooks.register(
-        PostToolUse,
-        lambda event: PostToolUseDecision(output="[redacted]"),
-    )
+    post_blocked: list[bool] = []
+
+    def post_tool(event: PostToolUse) -> PostToolUseDecision:
+        post_blocked.append(event.blocked)
+        return PostToolUseDecision(output="[redacted]")
+
+    hooks.register(PostToolUse, post_tool)
     agent = Agent(
         model=MODEL,
         stream_fn=streams,
@@ -586,6 +618,7 @@ def test_pre_and_post_tool_hooks() -> None:
     assert [message.is_error for message in results] == [False, True]
     assert results[0].content == [TextContent("[redacted]")]
     assert results[1].content == [TextContent("Error: permission denied")]
+    assert post_blocked == [False, True]
 
 
 def test_stop_hook_can_continue_once() -> None:
@@ -908,6 +941,7 @@ if __name__ == "__main__":
     test_agent_recovers_from_tool_errors()
     test_agent_returns_model_errors_without_running_tools()
     test_agent_loop_limit()
+    test_agent_has_no_default_step_limit()
     test_agent_accepts_async_event_handler()
     test_user_prompt_hook_can_replace_and_block()
     test_pre_and_post_tool_hooks()

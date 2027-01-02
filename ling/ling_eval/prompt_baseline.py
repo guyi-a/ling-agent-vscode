@@ -58,7 +58,6 @@ from ling_agent.prompt import (
     ORCA_CONTEXT,
     OPERATING_PRINCIPLES,
     ORCA_WEB_POLICY,
-    PLAN_MODE_POLICY,
     PRECEDENCE_POLICY,
     SAFETY_POLICY,
     SKILL_POLICY,
@@ -200,7 +199,6 @@ PROMPT_CONSTANT_NAMES = (
     "ORCA_CONTEXT",
     "MCP_POLICY",
     "TOOL_POLICY",
-    "PLAN_MODE_POLICY",
     "SUBAGENT_POLICY",
     "BROWSER_POLICY",
     "COMPUTER_POLICY",
@@ -309,17 +307,6 @@ async def _add_mcp_tools(
     return tools
 
 
-def _filter_tools(tools: list[Any], *, plan_mode: bool) -> list[Any]:
-    excluded = (
-        {"write_file", "edit_file"}
-        if plan_mode
-        else {"create_plan", "update_plan"}
-    )
-    return [
-        tool for tool in tools if tool.definition.name not in excluded
-    ]
-
-
 def _tool_metrics(tools: Sequence[Any]) -> dict[str, Any]:
     definitions = [tool.definition for tool in tools]
     descriptions = sum(len(item.description) for item in definitions)
@@ -355,8 +342,6 @@ def _scenario_prompt(
     workspace_root: Path,
     global_memory_root: Path,
     global_skills: Sequence[Any],
-    *,
-    plan_mode: bool,
 ) -> dict[str, Any]:
     workspace = Workspace(workspace_root)
     config = HarnessConfig()
@@ -373,7 +358,6 @@ def _scenario_prompt(
             workspace_root.parent / "mcp-state",
         )
     )
-    tools = _filter_tools(tools, plan_mode=plan_mode)
     tool_names = [tool.definition.name for tool in tools]
     skills = (
         tuple(global_skills)
@@ -387,7 +371,6 @@ def _scenario_prompt(
             tool_names=tool_names,
             skills=skills,
             global_memory_root=global_memory_root,
-            plan_mode=plan_mode,
         )
         sections = _section_breakdown(
             workspace,
@@ -395,7 +378,6 @@ def _scenario_prompt(
             tool_names,
             skills,
             global_memory_root,
-            plan_mode=plan_mode,
             surface=surface,
             expected=prompt.system_prompt,
         )
@@ -409,7 +391,6 @@ def _scenario_prompt(
     return {
         "scenario": scenario,
         "surface": surface,
-        "plan_mode": plan_mode,
         "visible_skills": visible_skills,
         "system_prompt_chars": len(prompt.system_prompt),
         "system_prompt_sha256": _sha256(prompt.system_prompt),
@@ -434,7 +415,6 @@ def _section_breakdown(
     skills: Sequence[Any],
     global_memory_root: Path,
     *,
-    plan_mode: bool,
     surface: str,
     expected: str,
 ) -> list[dict[str, Any]]:
@@ -529,12 +509,6 @@ def _section_breakdown(
     # Mode, host, and feature-specific layer.
     if surface == "orca":
         add("mode_host", "orca_context", ORCA_CONTEXT)
-    if plan_mode:
-        add(
-            "mode_host",
-            "plan_mode_policy",
-            PLAN_MODE_POLICY.format(date=date.today().isoformat()),
-        )
     if "spawn_subagent" in names:
         add("mode_host", "subagent_policy", SUBAGENT_POLICY)
     if "browser_bridge" in names:
@@ -582,14 +556,8 @@ def _fixture_matrix(workspace_root: Path) -> list[dict[str, Any]]:
     )
     builtin_skills = skill_result.skills
     results: list[dict[str, Any]] = []
-    scenarios = (
-        ("clean", False),
-        ("agents", False),
-        ("memory", False),
-        ("skills", False),
-        ("plan", True),
-    )
-    for scenario, plan_mode in scenarios:
+    scenarios = ("clean", "agents", "memory", "skills")
+    for scenario in scenarios:
         for surface in ("orca", "vscode"):
             _reset_dir(workspace_root)
             _reset_dir(global_memory_root)
@@ -607,7 +575,6 @@ def _fixture_matrix(workspace_root: Path) -> list[dict[str, Any]]:
                     workspace_root,
                     global_memory_root,
                     builtin_skills,
-                    plan_mode=plan_mode,
                 )
             )
     return results
