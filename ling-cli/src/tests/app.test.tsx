@@ -19,6 +19,9 @@ import { App } from "../tui/App.js";
 
 class FakeClient extends EventEmitter {
   readonly calls: Array<{ method: string; params: JsonObject }> = [];
+  skills: unknown = { skills: [] };
+  commands: unknown = { commands: [] };
+  commandsError: Error | null = null;
 
   constructor(
     private readonly snapshot: SessionSnapshot,
@@ -57,6 +60,13 @@ class FakeClient extends EventEmitter {
         return { accepted: true } as T;
       case "session.cancel":
         return { cancelled: true } as T;
+      case "skills.list":
+        return this.skills as T;
+      case "commands.list":
+        if (this.commandsError) {
+          throw this.commandsError;
+        }
+        return this.commands as T;
       case "mcp.status":
         return {
           configPath: "C:\\Users\\ASUS\\AppData\\Roaming\\Ling\\mcp.json",
@@ -195,7 +205,7 @@ test("hides the tool call id on tool cards", () => {
         tool: {
           id: "call_00_Bs47abcdef",
           action: "Skill",
-          target: "ling-self",
+          target: "sample-skill",
           status: "Completed",
         },
       },
@@ -204,7 +214,7 @@ test("hides the tool call id on tool cards", () => {
   const fake = new FakeClient(state);
   const app = renderApp(fake, state);
   const frame = app.lastFrame() ?? "";
-  assert.match(frame, /ling-self/);
+  assert.match(frame, /sample-skill/);
   assert.match(frame, /Completed/);
   assert.doesNotMatch(frame, /call_00/);
   assert.doesNotMatch(frame, /#call/);
@@ -559,6 +569,105 @@ test("shows slash commands and runs the selected one", async () => {
   app.stdin.write("\r");
   await delay(100);
   assert.match(app.lastFrame() ?? "", /Commands:/);
+  app.unmount();
+});
+
+test("lists user-invocable skills and forwards skill arguments", async () => {
+  const state = snapshot();
+  const fake = new FakeClient(state);
+  fake.skills = {
+    skills: [
+      {
+        name: "review",
+        description: "Review code changes",
+        argumentHint: "[path]",
+        userInvocable: true,
+      },
+      {
+        name: "hidden",
+        description: "Model only skill",
+        userInvocable: false,
+      },
+    ],
+  };
+  const app = renderApp(fake, state);
+  await delay(120);
+  app.stdin.write("/rev");
+  await delay(80);
+  const menu = app.lastFrame() ?? "";
+  assert.match(menu, /\/review/);
+  assert.match(menu, /Review code changes/);
+  assert.equal(menu.includes("/hidden"), false);
+  app.stdin.write("\t");
+  await delay(60);
+  app.stdin.write("src/app.ts");
+  await delay(60);
+  app.stdin.write("\r");
+  await delay(120);
+  const start = fake.calls.find((call) => call.method === "session.start");
+  assert.equal(start?.params.prompt, "/review src/app.ts");
+  assert.equal(start?.params.displayText, "/review src/app.ts");
+  app.unmount();
+});
+
+test("lists custom commands before skills and forwards custom arguments", async () => {
+  const state = snapshot();
+  const fake = new FakeClient(state);
+  fake.commands = {
+    commands: [
+      {
+        name: "review",
+        description: "Custom review",
+        argumentHint: "[path]",
+      },
+      { name: "move", description: "Custom move" },
+      { name: "help", description: "Reserved" },
+      { name: "Bad_Name", description: "Invalid" },
+    ],
+  };
+  fake.skills = {
+    skills: [
+      { name: "review", description: "Skill review", userInvocable: true },
+      { name: "my-skill", description: "Shared skill", userInvocable: true },
+    ],
+  };
+  const app = renderApp(fake, state);
+  await delay(120);
+  app.stdin.write("/rev");
+  await delay(80);
+  const menu = app.lastFrame() ?? "";
+  assert.match(menu, /\/review/);
+  assert.match(menu, /Custom review · \[path\]/);
+  assert.equal(menu.includes("Skill review"), false);
+  assert.equal(menu.includes("/Bad_Name"), false);
+  app.stdin.write("\t");
+  await delay(60);
+  app.stdin.write("src/app.ts");
+  await delay(60);
+  app.stdin.write("\r");
+  await delay(120);
+  const start = fake.calls.find((call) => call.method === "session.start");
+  assert.equal(start?.params.prompt, "/review src/app.ts");
+  assert.equal(start?.params.displayText, "/review src/app.ts");
+  app.unmount();
+});
+
+test("lists skills when the commands RPC is unavailable", async () => {
+  const state = snapshot();
+  const fake = new FakeClient(state);
+  fake.commandsError = new Error("method not found");
+  fake.skills = {
+    skills: [
+      { name: "my-skill", description: "Shared skill", userInvocable: true },
+    ],
+  };
+  const app = renderApp(fake, state);
+  await delay(120);
+  app.stdin.write("/my");
+  await delay(80);
+  const menu = app.lastFrame() ?? "";
+  assert.match(menu, /\/my-skill/);
+  assert.match(menu, /Shared skill/);
   app.unmount();
 });
 

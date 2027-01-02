@@ -47,6 +47,7 @@ export interface SidecarSettings {
   commandTimeoutSeconds?: number;
   approvalTimeoutSeconds?: number;
   contextWindowTokens?: number;
+  supportsVision?: boolean;
   keepLastUserTurns?: number;
   browserBridgePort?: number;
   embeddingModel?: string;
@@ -139,6 +140,7 @@ export function buildSidecarEnv(
   delete env.LING_COMMAND_TIMEOUT_SECONDS;
   delete env.LING_APPROVAL_TIMEOUT_SECONDS;
   delete env.LING_CONTEXT_WINDOW_TOKENS;
+  delete env.LING_SUPPORTS_VISION;
   delete env.LING_KEEP_LAST_USER_TURNS;
   delete env.LING_BROWSER_BRIDGE_PORT;
   delete env.LING_EMBEDDING_MODEL;
@@ -202,6 +204,11 @@ export function buildSidecarEnv(
     env,
     "LING_CONTEXT_WINDOW_TOKENS",
     settings.contextWindowTokens,
+  );
+  setBooleanEnv(
+    env,
+    "LING_SUPPORTS_VISION",
+    settings.supportsVision,
   );
   setNumberEnv(
     env,
@@ -299,6 +306,7 @@ export class SidecarClient {
       commandTimeoutSeconds: options.commandTimeoutSeconds,
       approvalTimeoutSeconds: options.approvalTimeoutSeconds,
       contextWindowTokens: options.contextWindowTokens,
+      supportsVision: options.supportsVision,
       keepLastUserTurns: options.keepLastUserTurns,
       browserBridgePort: options.browserBridgePort,
       embeddingModel: options.embeddingModel,

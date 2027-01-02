@@ -22,6 +22,7 @@ from ling_agent import (
     TimelineItem,
     TimelineProjector,
     TimelineSnapshot,
+    ToolOutputDelta,
     ToolResultCommitted,
     ToolTimelineItem,
     UserTimelineItem,
@@ -37,10 +38,12 @@ def snapshot_to_ui(
     snapshot: TimelineSnapshot,
     *,
     approval_mode: str | None = None,
+    plan_mode: bool | None = None,
     pending_questions: Sequence[QuestionRequest] | None = None,
     queued_messages: Sequence[dict[str, Any]] | None = None,
     background_tasks: Sequence[dict[str, Any]] | None = None,
     computer_session: dict[str, Any] | None = None,
+    title: str | None = None,
 ) -> UiEvent:
     pending: list[dict[str, Any]] = []
     entries: list[dict[str, Any]] = []
@@ -230,6 +233,10 @@ def snapshot_to_ui(
     }
     if approval_mode is not None:
         result["approvalMode"] = approval_mode
+    if plan_mode is not None:
+        result["planMode"] = plan_mode
+    if title is not None:
+        result["title"] = title
     return result
 
 
@@ -241,6 +248,7 @@ class RpcEventSink:
         emit: EmitUiEvent,
         *,
         approval_mode: Callable[[], str] | None = None,
+        plan_mode: Callable[[], bool] | None = None,
         queued_messages: Callable[[], list[dict[str, Any]]] | None = None,
         background_tasks: (
             Callable[[], Awaitable[list[dict[str, Any]]]] | None
@@ -248,12 +256,15 @@ class RpcEventSink:
         computer_session: (
             Callable[[], dict[str, Any] | None] | None
         ) = None,
+        title: Callable[[], str | None] | None = None,
     ) -> None:
         self._emit = emit
         self._approval_mode = approval_mode
+        self._plan_mode = plan_mode
         self._queued_messages = queued_messages
         self._background_tasks = background_tasks
         self._computer_session = computer_session
+        self._title = title
         self._projector: TimelineProjector | None = None
         self._session_id: str | None = None
 
@@ -268,6 +279,9 @@ class RpcEventSink:
         projector = self._projector_for(envelope.session_id)
         projector.push_committed(envelope)
         mode = self._approval_mode() if self._approval_mode is not None else None
+        plan_mode = (
+            self._plan_mode() if self._plan_mode is not None else None
+        )
         queued = (
             self._queued_messages()
             if self._queued_messages is not None
@@ -281,6 +295,7 @@ class RpcEventSink:
         snapshot = snapshot_to_ui(
             projector.snapshot(),
             approval_mode=mode,
+            plan_mode=plan_mode,
             queued_messages=queued,
             background_tasks=tasks,
             computer_session=(
@@ -288,6 +303,7 @@ class RpcEventSink:
                 if self._computer_session is not None
                 else None
             ),
+            title=self._title() if self._title is not None else None,
         )
         await self._emit(
             {
@@ -341,6 +357,23 @@ class RpcEventSink:
                     "messageId": envelope.message_id,
                 }
             )
+        elif isinstance(envelope.frame, ToolOutputDelta):
+            call_id = envelope.call_id
+            if not call_id:
+                return
+            stdout = envelope.frame.stdout
+            stderr = envelope.frame.stderr
+            if not stdout and not stderr:
+                return
+            event: UiEvent = {
+                "type": "tool.output",
+                "toolCallId": call_id,
+            }
+            if stdout:
+                event["stdout"] = stdout
+            if stderr:
+                event["stderr"] = stderr
+            await self._emit(event)
 
     def _projector_for(self, session_id: str) -> TimelineProjector:
         if self._projector is None:
@@ -411,13 +444,14 @@ def _tool_entry(
     *,
     waiting_for_approval: bool,
 ) -> dict[str, Any]:
+    metadata = item.details if isinstance(item.details, dict) else {}
     details = [
         f"Tool: {item.name or '(unknown)'}",
         f"Arguments: {json.dumps(item.arguments, ensure_ascii=False, sort_keys=True)}",
     ]
     if item.output:
         details.append(f"Output: {item.output}")
-    if item.error:
+    if item.error and item.error != item.output:
         details.append(f"Error: {item.error}")
 
     tool: dict[str, Any] = {
@@ -435,7 +469,40 @@ def _tool_entry(
             else _tool_status(item.status)
         ),
         "details": details,
+        "arguments": item.arguments,
+        "output": item.output,
+        "error": item.error,
     }
+    exit_code = metadata.get("exitCode")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        tool["exitCode"] = exit_code
+    mode = metadata.get("mode")
+    if mode in ("foreground", "background"):
+        tool["mode"] = mode
+    for key in ("timedOut", "cancelled", "truncated"):
+        if metadata.get(key) is True:
+            tool[key] = True
+    for key in ("taskId", "logPath"):
+        value = metadata.get(key)
+        if isinstance(value, str) and value:
+            tool[key] = value
+    if item.name == "write_file" and (
+        "previousContent" in metadata
+        or "previousExists" in metadata
+        or "previousTruncated" in metadata
+    ):
+        previous_content = metadata.get("previousContent")
+        tool["writeMeta"] = {
+            "previousContent": (
+                previous_content
+                if isinstance(previous_content, str)
+                else None
+            ),
+            "previousExists": bool(metadata.get("previousExists")),
+            "previousTruncated": bool(
+                metadata.get("previousTruncated")
+            ),
+        }
     detail = _tool_detail(item)
     if detail is not None:
         tool["detail"] = detail
@@ -530,7 +597,11 @@ def _tool_detail(item: ToolTimelineItem) -> dict[str, Any] | None:
             "kind": "io",
             "input": command if isinstance(command, str) else "",
             "output": item.output,
-            **({"error": item.error} if item.error else {}),
+            **(
+                {"error": item.error}
+                if item.error and item.error != item.output
+                else {}
+            ),
             **(
                 {"mode": mode}
                 if mode in ("foreground", "background")
@@ -555,6 +626,21 @@ def _tool_detail(item: ToolTimelineItem) -> dict[str, Any] | None:
                 {"exitCode": exit_code}
                 if isinstance(exit_code, int)
                 and not isinstance(exit_code, bool)
+                else {}
+            ),
+            **(
+                {"timedOut": True}
+                if metadata.get("timedOut") is True
+                else {}
+            ),
+            **(
+                {"cancelled": True}
+                if metadata.get("cancelled") is True
+                else {}
+            ),
+            **(
+                {"truncated": True}
+                if metadata.get("truncated") is True
                 else {}
             ),
         }
@@ -911,9 +997,11 @@ def _approval_request(item: ApprovalTimelineItem) -> dict[str, Any]:
             "kind": "computer-takeover",
             "computer": computer,
         }
+    call_id = item.call_id or getattr(request, "call_id", "") or ""
     return {
         "id": item.id,
         "tool": request.tool_name,
+        **({"callId": call_id} if call_id else {}),
         "action": _tool_action(request.tool_name),
         "target": _tool_target(request.tool_name, request.arguments),
         "reason": request.reason,
@@ -945,24 +1033,24 @@ def _approval_allow_always(
     if request.tool_name != "run_command":
         return None
     effect = request.effect
-    if (
-        not isinstance(effect, ProcessExecEffect)
-        or effect.classification == "destructive"
-    ):
+    if not isinstance(effect, ProcessExecEffect):
         return None
     command = request.arguments.get("command")
     if not isinstance(command, str):
         return None
     patterns = command_allow_patterns(command)
-    if patterns is None:
+    if not patterns:
         return None
     if len(patterns) == 1:
-        label = (
-            patterns[0][:-2]
-            if patterns[0].endswith(":*")
-            else patterns[0]
-        )
-        text = f'Yes, and don\'t ask again for "{label}" commands'
+        pattern = patterns[0]
+        if pattern.endswith(":*"):
+            label = pattern[:-2]
+            text = f'Yes, and don\'t ask again for "{label}" commands'
+        elif pattern.endswith(" *"):
+            label = pattern[:-2]
+            text = f'Yes, and don\'t ask again for "{label}" commands'
+        else:
+            text = "Yes, and don't ask again for this command"
     else:
         text = (
             "Yes, and don't ask again for these "
@@ -1214,16 +1302,20 @@ def _tool_target(name: str, arguments: dict[str, object]) -> str:
                 return value[:80]
         return label
     if name == "memory_list":
+        scope = arguments.get("scope")
+        if scope in ("workspace", "global"):
+            return f"{scope} memories"
         return "memory inventory"
     if name in ("memory_write", "memory_delete"):
         memory_name = arguments.get("name")
         scope = arguments.get("scope")
         if isinstance(memory_name, str) and memory_name:
-            return (
-                f"{scope}:{memory_name}"
-                if isinstance(scope, str) and scope
-                else memory_name
+            resolved_scope = (
+                scope
+                if isinstance(scope, str) and scope in ("workspace", "global")
+                else "workspace"
             )
+            return f"{resolved_scope}:{memory_name}"
         return "memory"
     if name == "web_search":
         query = arguments.get("query")

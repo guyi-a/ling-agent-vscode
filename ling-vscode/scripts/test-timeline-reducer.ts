@@ -348,8 +348,12 @@ assert.equal(
 );
 assert.equal(isHostToWebviewMessage({ type: "ling.ready" }), true);
 assert.equal(
-  isWebviewToHostMessage({ type: "mode.change", mode: "plan" }),
+  isWebviewToHostMessage({ type: "mode.change", mode: "auto" }),
   true,
+);
+assert.equal(
+  isWebviewToHostMessage({ type: "mode.change", mode: "plan" }),
+  false,
 );
 assert.equal(
   isHostToWebviewMessage({
@@ -1917,10 +1921,10 @@ const skillGroupBlocks = groupTimelineEntries([
   {
     kind: "tool",
     tool: {
-      id: "skill-ling-self",
+      id: "skill-sample",
       name: "load_skill",
       action: "Skill",
-      target: "ling-self",
+      target: "sample-skill",
       status: "Completed",
       details: [],
     },
@@ -1961,7 +1965,7 @@ assert.deepEqual(
       ? block.tools.map((tool) => tool.id)
       : [],
   ),
-  ["skill-ling-self", "skill-inline", "web-after-skills"],
+  ["skill-sample", "skill-inline", "web-after-skills"],
 );
 assert.equal(
   classifyToolCategory({

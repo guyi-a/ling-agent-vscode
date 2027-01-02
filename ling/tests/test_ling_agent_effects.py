@@ -240,7 +240,7 @@ def test_mcp_effect_and_approval_policy() -> None:
         open_world=False,
         trusted_annotations=False,
     )
-    assert approval_reason(local, ApprovalMode.MANUAL) is not None
+    assert approval_reason(local, ApprovalMode.MANUAL) is None
     assert approval_reason(local, ApprovalMode.AUTO) is None
 
     destructive = McpEffect(

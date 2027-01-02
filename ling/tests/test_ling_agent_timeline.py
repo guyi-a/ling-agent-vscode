@@ -317,6 +317,90 @@ def test_run_stop_finishes_pending_tools() -> None:
         assert tools[0].error
 
 
+def test_timeline_snapshot_isolated_from_projector_mutations() -> None:
+    projector = TimelineProjector("session-1")
+    call = ToolCall(
+        id="call-1",
+        name="read_file",
+        arguments={"path": "a.txt", "nested": ["x"]},
+    )
+    projector.push_committed(_envelope(1, RunStarted()))
+    projector.push_committed(
+        _envelope(
+            2,
+            AssistantMessageCommitted(
+                message=AssistantMessage(
+                    content=[call],
+                    provider="p",
+                    model="m",
+                    usage=Usage(input_tokens=1),
+                    stop_reason="tool_use",
+                    timestamp=1,
+                )
+            ),
+            message_id="assistant-1",
+        )
+    )
+    snapshot = projector.snapshot()
+    tool = next(item for item in snapshot.items if item.kind == "tool")
+    tool.arguments["path"] = "changed.txt"
+    tool.arguments["nested"].append("y")
+    fresh = projector.snapshot()
+    fresh_tool = next(item for item in fresh.items if item.kind == "tool")
+    assert fresh_tool.arguments == {"path": "a.txt", "nested": ["x"]}
+
+
+def test_timeline_projector_indexed_updates_for_long_streams() -> None:
+    projector = TimelineProjector("session-1")
+    for index in range(400):
+        projector.push_frame(
+            _frame(
+                index + 1,
+                AssistantTextDelta(delta="x"),
+                message_id=f"assistant-{index}",
+            )
+        )
+    # Update an early item after many later items exist.
+    projector.push_frame(
+        _frame(1001, AssistantTextDelta(delta="y"), message_id="assistant-0")
+    )
+    projector.push_frame(
+        _frame(1002, AssistantTextDelta(delta="z"), message_id="assistant-399")
+    )
+    # A repeated committed id replaces in place instead of appending a duplicate.
+    projector.push_committed(
+        _envelope(
+            1,
+            UserMessageCommitted(
+                message=UserMessage(content="first", timestamp=1),
+                display_text="first",
+            ),
+            message_id="user-1",
+        )
+    )
+    projector.push_committed(
+        _envelope(
+            2,
+            UserMessageCommitted(
+                message=UserMessage(content="second", timestamp=1),
+                display_text="second",
+            ),
+            message_id="user-1",
+        )
+    )
+
+    snapshot = projector.snapshot()
+    assistants = {
+        item.id: item for item in snapshot.items if item.kind == "assistant"
+    }
+    users = [item for item in snapshot.items if item.kind == "user"]
+    assert len(assistants) == 400
+    assert assistants["assistant-0"].text == "xy"
+    assert assistants["assistant-399"].text == "xz"
+    assert len(users) == 1
+    assert users[0].text == "second"
+
+
 if __name__ == "__main__":
     test_timeline_projector_reconciles_stream_and_commit()
     test_timeline_projector_ignores_duplicate_sequences()

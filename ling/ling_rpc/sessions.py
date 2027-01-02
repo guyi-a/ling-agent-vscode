@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -30,14 +31,20 @@ from ling_agent import (
     UserAttachment,
     UserMessageCommitted,
     UserSelection,
+    build_context_breakdown,
+    build_context_usage,
+    compaction_matches_context,
     default_global_memory_root,
     default_database_path,
+    latest_compaction_record,
+    messages_from_committed_events,
 )
 from ling_agent.background_tasks import (
     BackgroundTaskManager,
     task_description,
 )
 from ling_agent.browser_bridge import BrowserBridge
+from ling_agent.commands import command_to_payload, load_commands
 from ling_agent.compaction import CompactionConfig, SummarizeFn
 from ling_agent.events import BackgroundTaskNotice
 from ling_agent.local_settings import (
@@ -45,12 +52,20 @@ from ling_agent.local_settings import (
     command_allow_patterns,
 )
 from ling_agent.mcp import McpConfigStore, McpManager
+from ling_agent.orca import orca_skills_root
+from ling_agent.prompt import current_surface
 from ling_agent.skill_sync import sync_bundled_skills
-from ling_agent.skills import global_skills_root
+from ling_agent.skills import (
+    global_skills_root,
+    load_skills,
+    skill_available_on_surface,
+    skill_to_payload,
+)
 from ling_agent.storage import BackgroundTaskRecord
 from ling_agent.subagents import SubagentRunner
+from ling_agent.titles import derive_session_title, normalize_session_title
 from ling_agent.web import WebClient
-from ling_agent.workspace import Workspace
+from ling_agent.workspace import Workspace, WorkspaceError
 from ling_ai.stream import StreamFunction
 from ling_ai.types import Model, TextContent
 
@@ -132,6 +147,7 @@ class _QueuedPrompt:
     selections: tuple[UserSelection, ...]
     active_paths: tuple[str, ...]
     approval_mode: ApprovalMode
+    plan_mode: bool = False
     reasoning: str | None = None
     display_text: str | None = None
     kind: str = "prompt"
@@ -239,6 +255,7 @@ class SessionService:
             self._config,
             on_updated=self._emit_background_updated,
             on_terminal=self._handle_background_terminal,
+            on_trace=self._emit_subagent_trace,
         )
         self._background_schedule_task: asyncio.Task[None] | None = None
         self._background_continuation_pending = False
@@ -246,6 +263,9 @@ class SessionService:
         self._approvals: RpcApprovalHandler | None = None
         self._questions: RpcQuestionHandler | None = None
         self._task: asyncio.Task[None] | None = None
+        self._compaction_task: asyncio.Task[None] | None = None
+        self._compaction_id: str | None = None
+        self._compaction_terminal_ids: set[str] = set()
         self._queue: list[_QueuedPrompt] = []
         self._promote_pending = False
         # Guards the task/queue handoff so a prompt queued exactly as a run
@@ -253,7 +273,9 @@ class SessionService:
         self._run_state_lock = asyncio.Lock()
         self._workspace_root: Path | None = None
         self._session_id: str | None = None
+        self._pending_session_id: str | None = None
         self._approval_mode = ApprovalMode.MANUAL
+        self._plan_mode = False
         self._recovery_lock = asyncio.Lock()
         self._recovery_done = False
         self._closed = False
@@ -402,6 +424,7 @@ class SessionService:
             selections=(),
             active_paths=(),
             approval_mode=self._approval_mode,
+            plan_mode=self._plan_mode,
             kind="background",
             tasks=notices,
             task_ids=tuple(task.id for task in tasks),
@@ -512,6 +535,7 @@ class SessionService:
                         approval_mode=(
                             approval_mode or self._approval_mode
                         ),
+                        plan_mode=self._plan_mode,
                         reasoning=reasoning,
                         display_text=display_text,
                     )
@@ -534,6 +558,8 @@ class SessionService:
         session = await agent.ensure_session()
         if session.approval_mode != self._approval_mode:
             await session.set_approval_mode(self._approval_mode)
+        if session.plan_mode != self._plan_mode:
+            await session.set_plan_mode(self._plan_mode)
         self._session_id = session.session_id
         item = _QueuedPrompt(
             id=f"queued-{uuid.uuid4()}",
@@ -542,6 +568,7 @@ class SessionService:
             selections=tuple(selections),
             active_paths=tuple(active_paths),
             approval_mode=self._approval_mode,
+            plan_mode=self._plan_mode,
             reasoning=reasoning,
             display_text=display_text,
         )
@@ -571,6 +598,290 @@ class SessionService:
         self._approval_mode = mode
         return mode
 
+    async def set_plan_mode(self, plan_mode: bool) -> bool:
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        if not isinstance(plan_mode, bool):
+            raise ValueError("planMode must be a boolean")
+        agent = self._agent
+        if agent is not None and agent.session is not None:
+            await agent.set_plan_mode(plan_mode)
+        self._plan_mode = plan_mode
+        return plan_mode
+
+    def _compaction_active(self) -> bool:
+        return (
+            self._compaction_task is not None
+            and not self._compaction_task.done()
+        )
+
+    def _active_session_title(self) -> str | None:
+        agent = self._agent
+        if agent is not None and agent.session is not None:
+            return agent.session.record.title
+        return None
+
+    async def rename_session(
+        self,
+        title: str,
+        *,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        normalized = normalize_session_title(title)
+        if normalized is None:
+            raise ValueError("title must not be empty")
+        await self._ensure_recovered()
+        agent = self._agent
+        active_id = (
+            agent.session.session_id
+            if agent is not None and agent.session is not None
+            else self._session_id
+        )
+        target_id = session_id or active_id
+        if target_id is None:
+            raise RuntimeError("No active session")
+        if (
+            agent is not None
+            and agent.session is not None
+            and agent.session.session_id == target_id
+        ):
+            applied = await agent.session.set_title(normalized)
+            return {"title": applied, "sessionId": target_id}
+        record = await self._history_store.get_session(target_id)
+        if record is None:
+            raise ValueError(f"Unknown session: {target_id}")
+        await self._history_store.set_session_title(
+            target_id,
+            normalized,
+            updated_at=int(time.time() * 1000),
+        )
+        return {"title": normalized, "sessionId": target_id}
+
+    def _surface_skills(self, workspace_root: str):
+        if not isinstance(workspace_root, str) or not workspace_root.strip():
+            raise ValueError("workspaceRoot must be a non-empty string")
+        surface = current_surface()
+        result = load_skills(
+            self._builtin_skills_root,
+            Path(workspace_root).expanduser(),
+            orca_root=(
+                orca_skills_root() if surface == "orca" else None
+            ),
+            global_root=self._global_skills_root,
+        )
+        return tuple(
+            skill
+            for skill in result.skills
+            if skill_available_on_surface(skill.name, surface)
+        )
+
+    def _load_commands(self, workspace_root: str):
+        if not isinstance(workspace_root, str) or not workspace_root.strip():
+            raise ValueError("workspaceRoot must be a non-empty string")
+        return load_commands(Path(workspace_root).expanduser())
+
+    async def commands_list(self, workspace_root: str) -> dict[str, Any]:
+        result = self._load_commands(workspace_root)
+        return {
+            "commands": [
+                {
+                    "name": command.name,
+                    "description": command.description,
+                    **(
+                        {"argumentHint": command.argument_hint}
+                        if command.argument_hint
+                        else {}
+                    ),
+                }
+                for command in result.commands
+            ],
+            "diagnostics": list(result.diagnostics),
+        }
+
+    async def commands_load(
+        self,
+        workspace_root: str,
+        name: str,
+    ) -> dict[str, Any]:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be a non-empty string")
+        result = self._load_commands(workspace_root)
+        requested = name.strip()
+        target = next(
+            (
+                command
+                for command in result.commands
+                if command.name == requested
+            ),
+            None,
+        )
+        if target is None:
+            return {
+                "ok": False,
+                "message": f'command "{requested}" not found',
+                "available": [
+                    command.name for command in result.commands
+                ],
+            }
+        return command_to_payload(
+            target,
+            max_body_chars=self._config.max_tool_result_chars,
+        )
+
+    async def skills_list(self, workspace_root: str) -> dict[str, Any]:
+        skills = self._surface_skills(workspace_root)
+        return {
+            "skills": [
+                {
+                    "name": skill.name,
+                    "description": skill.description,
+                    "userInvocable": skill.user_invocable,
+                    **(
+                        {"argumentHint": skill.argument_hint}
+                        if skill.argument_hint
+                        else {}
+                    ),
+                }
+                for skill in skills
+            ]
+        }
+
+    async def skills_load(
+        self,
+        workspace_root: str,
+        name: str,
+    ) -> dict[str, Any]:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be a non-empty string")
+        skills = self._surface_skills(workspace_root)
+        requested = name.strip()
+        target = next(
+            (skill for skill in skills if skill.name == requested),
+            None,
+        )
+        if target is None:
+            return {
+                "ok": False,
+                "message": f'skill "{requested}" not found',
+                "available": sorted(skill.name for skill in skills),
+            }
+        return skill_to_payload(
+            target,
+            max_body_chars=self._config.max_tool_result_chars,
+        )
+
+    async def _handle_compaction_event(
+        self,
+        event: dict[str, Any],
+    ) -> None:
+        compaction = event.get("compaction")
+        if isinstance(compaction, dict):
+            compaction_id = compaction.get("compactionId")
+            status = compaction.get("status")
+            if (
+                compaction.get("mode") == "manual"
+                and isinstance(compaction_id, str)
+                and status
+                in ("completed", "failed", "cancelled", "skipped")
+            ):
+                self._compaction_terminal_ids.add(compaction_id)
+        await self._emit_event(event)
+
+    async def _run_manual_compaction(
+        self,
+        agent: CodingAgent,
+        instructions: str | None,
+        compaction_id: str,
+    ) -> None:
+        try:
+            await agent.compact(
+                instructions=instructions,
+                compaction_id=compaction_id,
+            )
+        except asyncio.CancelledError:
+            if compaction_id not in self._compaction_terminal_ids:
+                await self._emit_event(
+                    {
+                        "type": "compaction.update",
+                        "compaction": {
+                            "compactionId": compaction_id,
+                            "status": "cancelled",
+                            "mode": "manual",
+                        },
+                    }
+                )
+            raise
+        except Exception as exc:
+            if compaction_id not in self._compaction_terminal_ids:
+                await self._emit_event(
+                    {
+                        "type": "compaction.update",
+                        "compaction": {
+                            "compactionId": compaction_id,
+                            "status": "failed",
+                            "mode": "manual",
+                            "error": str(exc) or type(exc).__name__,
+                        },
+                    }
+                )
+        finally:
+            self._compaction_terminal_ids.discard(compaction_id)
+            async with self._run_state_lock:
+                if self._compaction_task is asyncio.current_task():
+                    self._compaction_task = None
+                    self._compaction_id = None
+
+    async def compact(
+        self,
+        instructions: str | None = None,
+    ) -> dict[str, Any]:
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        if instructions is not None and not isinstance(instructions, str):
+            raise ValueError("instructions must be a string")
+        focus = (instructions or "").strip()
+        if len(focus) > 4000:
+            raise ValueError(
+                "instructions must be at most 4000 characters"
+            )
+        await self._ensure_recovered()
+        if self._task_active():
+            raise RuntimeError("Cannot compact while a run is active")
+        if self._compaction_active():
+            raise RuntimeError("A compaction is already in progress")
+        if self._agent is None:
+            if self._workspace_root is None:
+                return {"accepted": False, "reason": "no_session"}
+            await self._ensure_agent(self._workspace_root)
+        agent = self._agent
+        if agent is None:
+            return {"accepted": False, "reason": "no_session"}
+        session = await agent.ensure_session()
+        if session.run_id is not None:
+            raise RuntimeError("Cannot compact while a run is active")
+        async with self._run_state_lock:
+            if self._task_active():
+                raise RuntimeError(
+                    "Cannot compact while a run is active"
+                )
+            if self._compaction_active():
+                raise RuntimeError(
+                    "A compaction is already in progress"
+                )
+            compaction_id = uuid.uuid4().hex
+            self._compaction_id = compaction_id
+            self._compaction_task = asyncio.create_task(
+                self._run_manual_compaction(
+                    agent,
+                    focus or None,
+                    compaction_id,
+                ),
+                name="ling-session-compact",
+            )
+        return {"accepted": True, "compactionId": compaction_id}
+
     async def set_model(
         self,
         *,
@@ -581,6 +892,7 @@ class SessionService:
         api_key: str,
         headers: dict[str, str] | None = None,
         context_window_tokens: int | None = None,
+        supports_vision: bool | None = None,
     ) -> dict[str, str]:
         if self._closed:
             raise RuntimeError("Session service is closed")
@@ -592,14 +904,21 @@ class SessionService:
             raise ValueError(
                 "contextWindowTokens must be between 1024 and 10000000"
             )
-        resolved, stream_fn = resolve_model_spec(
-            provider=provider,
-            model=model,
-            api=api,
-            base_url=base_url,
-            api_key=api_key,
-            headers=headers,
-        )
+        if supports_vision is not None and not isinstance(
+            supports_vision, bool
+        ):
+            raise ValueError("supportsVision must be a boolean or null")
+        model_args: dict[str, object] = {
+            "provider": provider,
+            "model": model,
+            "api": api,
+            "base_url": base_url,
+            "api_key": api_key,
+            "headers": headers,
+        }
+        if supports_vision is not None:
+            model_args["supports_vision"] = supports_vision
+        resolved, stream_fn = resolve_model_spec(**model_args)
         web_client = resolve_web_client(resolved, api_key=api_key)
         async with self._run_state_lock:
             if self._closed:
@@ -607,6 +926,10 @@ class SessionService:
             if self._task_active():
                 raise RuntimeError(
                     "Cannot switch model while a run is active"
+                )
+            if self._compaction_active():
+                raise RuntimeError(
+                    "Cannot switch model while a compaction is in progress"
                 )
             if context_window_tokens is not None:
                 self._config = replace(
@@ -648,7 +971,6 @@ class SessionService:
                 request.tool_name == "run_command"
                 and isinstance(command, str)
                 and isinstance(effect, ProcessExecEffect)
-                and effect.classification != "destructive"
             ):
                 patterns = command_allow_patterns(command)
                 if patterns:
@@ -765,6 +1087,13 @@ class SessionService:
                 await manager.close()
         return {
             "configPath": status.config_path,
+            **(
+                {
+                    "workspaceConfigPath": status.workspace_config_path,
+                }
+                if status.workspace_config_path is not None
+                else {}
+            ),
             "servers": [
                 {
                     "name": server.name,
@@ -840,6 +1169,49 @@ class SessionService:
         if updated is None:
             raise ValueError(f"Unknown background task: {task_id}")
         return _background_task_view(updated)
+
+    async def stop_subagent(self, child_id: str) -> dict[str, Any]:
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        if not isinstance(child_id, str) or not child_id.strip():
+            raise ValueError("childId must be a non-empty string")
+        await self._ensure_recovered()
+        session_id = self._session_id
+        if session_id is not None:
+            tasks = await self._background_tasks.list(session_id)
+            target = next(
+                (
+                    task
+                    for task in tasks
+                    if task.kind == "subagent"
+                    and (
+                        task.id == child_id
+                        or task.tool_call_id == child_id
+                    )
+                ),
+                None,
+            )
+            if target is not None:
+                if target.status in ("pending", "running"):
+                    updated = await self._background_tasks.stop(target.id)
+                    return {
+                        "stopped": True,
+                        "kind": "background",
+                        "task": (
+                            _background_task_view(updated)
+                            if updated is not None
+                            else None
+                        ),
+                    }
+                return {
+                    "stopped": False,
+                    "kind": "background",
+                    "task": _background_task_view(target),
+                }
+        agent = self._agent
+        if agent is not None and agent.cancel_subagent(child_id):
+            return {"stopped": True, "kind": "foreground"}
+        return {"stopped": False}
 
     async def ensure_mcp_config(self, workspace_root: str) -> dict[str, Any]:
         root = Path(workspace_root).expanduser().resolve()
@@ -930,17 +1302,26 @@ class SessionService:
         if had_queue:
             await self._emit_queue()
         agent = self._agent
-        if agent is None:
-            return
-        await agent.cancel()
+        if agent is not None:
+            await agent.cancel()
         task = self._task
         if task is not None and not task.done():
             await asyncio.shield(task)
+        compaction_task = self._compaction_task
+        if compaction_task is not None and not compaction_task.done():
+            compaction_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await compaction_task
 
-    async def new_session(self) -> None:
+    async def new_session(self, session_id: str | None = None) -> None:
+        if session_id is not None:
+            if not isinstance(session_id, str) or not session_id.strip():
+                raise ValueError("session_id must be a non-empty string")
         await self._ensure_recovered()
         await self._dispose_agent()
+        self._pending_session_id = session_id
         self._approval_mode = ApprovalMode.MANUAL
+        self._plan_mode = False
         await self._emit_event(
             {
                 "type": "session.snapshot",
@@ -954,9 +1335,55 @@ class SessionService:
                     "error": None,
                     "readOnly": False,
                     "approvalMode": self._approval_mode.value,
+                    "planMode": self._plan_mode,
                 },
             }
         )
+
+    async def fork_session(
+        self,
+        session_id: str,
+        *,
+        workspace_root: str | Path | None = None,
+    ) -> dict[str, Any]:
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("sessionId must be a non-empty string")
+        await self._ensure_recovered()
+        if (
+            self._task is not None
+            and not self._task.done()
+            and self._session_id == session_id
+        ):
+            raise RuntimeError(
+                "Cancel the active run before forking this session"
+            )
+        record = await self._history_store.get_session(session_id)
+        if record is None:
+            raise ValueError(f"Unknown session: {session_id}")
+        root = _resolved_workspace_root(workspace_root)
+        if root is not None and record.workspace_root != root:
+            raise RuntimeError(
+                "This conversation belongs to another workspace: "
+                f"{record.workspace_root}. Open that folder to continue it."
+            )
+        if record.status == "running":
+            raise RuntimeError(
+                "Cancel the active run before forking this session"
+            )
+        forked = await self._history_store.fork_session(
+            session_id,
+            new_session_id=f"session-{uuid.uuid4()}",
+            workspace_root=root,
+        )
+        return {
+            "sessionId": forked.session_id,
+            "title": forked.title,
+            "workspaceRoot": str(forked.workspace_root),
+            "status": forked.status,
+            "updatedAt": forked.updated_at,
+        }
 
     async def list_sessions(
         self,
@@ -1093,6 +1520,7 @@ class SessionService:
             await self._dispose_agent()
             self._session_id = None
             self._approval_mode = ApprovalMode.MANUAL
+            self._plan_mode = False
 
         for task in await self._background_tasks.list(session_id):
             if task.status in ("pending", "running"):
@@ -1116,6 +1544,7 @@ class SessionService:
                         "error": None,
                         "readOnly": False,
                         "approvalMode": self._approval_mode.value,
+                        "planMode": self._plan_mode,
                     },
                 }
             )
@@ -1147,6 +1576,7 @@ class SessionService:
         self._workspace_root = record.workspace_root
         self._session_id = session_id
         self._approval_mode = record.approval_mode
+        self._plan_mode = record.plan_mode
         await self._handle_background_terminal(session_id)
         return await self._project_history(session_id, read_only=False)
 
@@ -1297,10 +1727,12 @@ class SessionService:
         if record is None:
             raise ValueError(f"Unknown session: {session_id}")
         approval_mode = record.approval_mode
+        plan_mode = record.plan_mode
         await self._dispose_agent()
         self._workspace_root = record.workspace_root
         self._session_id = session_id
         self._approval_mode = approval_mode
+        self._plan_mode = plan_mode
         await self._ensure_agent(record.workspace_root)
         await self._handle_background_terminal(session_id)
         snapshot = await self.snapshot()
@@ -1338,6 +1770,7 @@ class SessionService:
                 return snapshot_to_ui(
                     timeline,
                     approval_mode=self._approval_mode.value,
+                    plan_mode=self._plan_mode,
                     pending_questions=(
                         self._questions.pending()
                         if self._questions is not None
@@ -1346,6 +1779,7 @@ class SessionService:
                     queued_messages=self.queue_view(),
                     background_tasks=await self.background_list(),
                     computer_session=self._computer_view(),
+                    title=self._active_session_title(),
                 )
         if self._session_id is not None:
             return await self._project_history(
@@ -1363,7 +1797,77 @@ class SessionService:
             "error": None,
             "readOnly": False,
             "approvalMode": self._approval_mode.value,
+            "planMode": self._plan_mode,
         }
+
+    async def context_usage(self) -> dict[str, Any]:
+        """Return context window usage for the active or opened session."""
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        await self._ensure_recovered()
+        agent = self._agent
+        if agent is not None and agent.session is not None:
+            return agent.context_usage().to_dict()
+        if self._session_id is not None:
+            events = await self._history_store.load_committed(
+                self._session_id
+            )
+            record = await self._history_store.get_session(
+                self._session_id
+            )
+            workspace: Workspace | None = None
+            if record is not None:
+                try:
+                    workspace = Workspace(
+                        record.workspace_root,
+                        self._config,
+                    )
+                except (OSError, ValueError, WorkspaceError):
+                    workspace = None
+            messages = messages_from_committed_events(
+                events,
+                workspace=workspace,
+            )
+            active = latest_compaction_record(events)
+            if active is not None and not compaction_matches_context(
+                active,
+                messages,
+            ):
+                active = None
+            return build_context_usage(
+                messages,
+                active,
+                self._config.compaction,
+            ).to_dict()
+        config = (
+            agent.config.compaction
+            if agent is not None
+            else self._config.compaction
+        )
+        return build_context_usage((), None, config).to_dict()
+
+    async def context_breakdown(self) -> dict[str, Any]:
+        """Return estimated context categories for the active session."""
+        if self._closed:
+            raise RuntimeError("Session service is closed")
+        await self._ensure_recovered()
+        agent = self._agent
+        if agent is None and self._workspace_root is not None:
+            await self._ensure_agent(self._workspace_root)
+            agent = self._agent
+        if agent is not None:
+            if agent.session is None:
+                await agent.ensure_session()
+            payload = agent.context_breakdown().to_dict()
+            report = agent.prompt_report()
+            if report:
+                payload["prompt"] = report
+            return payload
+        return build_context_breakdown(
+            (),
+            None,
+            self._config.compaction,
+        ).to_dict()
 
     async def _project_history(
         self,
@@ -1378,13 +1882,36 @@ class SessionService:
         projector = TimelineProjector(session_id)
         for envelope in events:
             projector.push_committed(envelope)
+        title = record.title
+        if not title:
+            first_user = next(
+                (
+                    envelope.event
+                    for envelope in events
+                    if isinstance(
+                        envelope.event,
+                        UserMessageCommitted,
+                    )
+                ),
+                None,
+            )
+            if first_user is not None:
+                title = derive_session_title(
+                    display_text=first_user.display_text,
+                    message=first_user.message,
+                    attachments=first_user.attachments,
+                    selections=first_user.selections,
+                    workspace_root=record.workspace_root,
+                )
         snapshot = snapshot_to_ui(
             projector.snapshot(),
             approval_mode=record.approval_mode.value,
+            plan_mode=record.plan_mode,
             background_tasks=await self.background_list(session_id),
             computer_session=(
                 None if read_only else self._computer_view()
             ),
+            title=title,
         )
         snapshot["sessionId"] = session_id
         snapshot["readOnly"] = read_only
@@ -1412,6 +1939,9 @@ class SessionService:
         task = self._task
         if task is not None:
             await task
+        compaction_task = self._compaction_task
+        if compaction_task is not None:
+            await compaction_task
 
     async def _ensure_agent(self, root: Path) -> CodingAgent:
         if (
@@ -1432,9 +1962,11 @@ class SessionService:
         sink = RpcEventSink(
             self._emit_event,
             approval_mode=lambda: self._approval_mode.value,
+            plan_mode=lambda: self._plan_mode,
             queued_messages=self.queue_view,
             background_tasks=self.background_list,
             computer_session=self._computer_view,
+            title=self._active_session_title,
         )
         model, stream_fn = self._resolve_model()
         web_client = (
@@ -1461,7 +1993,10 @@ class SessionService:
             web_client=web_client,
             global_memory_root=default_global_memory_root(),
             background_tasks=self._background_tasks,
+            session_id=self._pending_session_id,
+            compaction_sink=self._handle_compaction_event,
         )
+        self._pending_session_id = None
         if self._session_id is not None:
             await self._agent.resume(self._session_id)
         return self._agent
@@ -1530,6 +2065,10 @@ class SessionService:
                         await agent.session.set_approval_mode(
                             item.approval_mode
                         )
+                if self._plan_mode != item.plan_mode:
+                    self._plan_mode = item.plan_mode
+                    if agent.session is not None:
+                        await agent.session.set_plan_mode(item.plan_mode)
                 if item.kind == "background":
                     status, started = await self._run_background(agent, item)
                     if status == "error" and not started:
@@ -1697,6 +2236,10 @@ class SessionService:
             await self._computer.stop("session_changed")
         task = self._task
         self._task = None
+        compaction_task = self._compaction_task
+        self._compaction_task = None
+        self._compaction_id = None
+        self._compaction_terminal_ids.clear()
         agent = self._agent
         questions = self._questions
         self._agent = None
@@ -1704,9 +2247,14 @@ class SessionService:
         self._questions = None
         self._workspace_root = None
         self._session_id = None
+        self._pending_session_id = None
         self._queue.clear()
         self._promote_pending = False
 
+        if compaction_task is not None and not compaction_task.done():
+            compaction_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await compaction_task
         if agent is not None:
             await agent.cancel()
             await agent.close()

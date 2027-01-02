@@ -54,7 +54,9 @@ MODEL = Model(
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-image"
 
 
-def test_legacy_attachment_path_upgrades_to_agents() -> None:
+def test_legacy_attachment_metadata_is_normalized_for_reading() -> None:
+    # Old session records may contain .ling attachment paths; new writes
+    # always use .agents/attachments.
     attachment = UserAttachment(
         relative_path=".ling/attachments/pasted-ab12.png",
         name="pasted-ab12.png",
@@ -523,10 +525,112 @@ async def _attachment_event_storage_round_trip() -> None:
             assert user_event.display_text == "what is this?"
             content = user_event.message.content
             assert isinstance(content, list)
-            assert isinstance(content[0], ImageContent)
-            assert content[0].data == "ZmFrZQ=="
+            assert not any(isinstance(block, ImageContent) for block in content)
+            assert [
+                block.text
+                for block in content
+                if isinstance(block, TextContent)
+            ] == ["what is this?"]
+            assert b"ZmFrZQ==" not in database.read_bytes()
         finally:
             await reopened.close()
+
+
+async def _coding_agent_resume_rehydrates_prompt_images() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / "image.png").write_bytes(PNG_BYTES)
+        streams = ScriptedStreams([_assistant("I can see it.")])
+        agent = CodingAgent(
+            model=MODEL,
+            stream_fn=streams,
+            workspace_root=root,
+            storage_root=root / "state",
+        )
+        attachment = UserAttachment(
+            relative_path="image.png",
+            name="image.png",
+            media_type="image/png",
+        )
+        try:
+            await agent.prompt("describe this", attachments=[attachment])
+            session_id = agent.session.session_id
+        finally:
+            await agent.close()
+
+        database = root / "state" / "sessions.db"
+        assert base64.b64encode(PNG_BYTES) not in database.read_bytes()
+
+        resumed_streams = ScriptedStreams([_assistant("resumed")])
+        resumed = CodingAgent(
+            model=MODEL,
+            stream_fn=resumed_streams,
+            workspace_root=root,
+            storage_root=root / "state",
+        )
+        try:
+            await resumed.resume(session_id)
+            assert resumed.session is not None
+            first = resumed.session.context.messages[0]
+            assert isinstance(first, UserMessage)
+            assert isinstance(first.content, list)
+            images = [
+                block
+                for block in first.content
+                if isinstance(block, ImageContent)
+            ]
+            assert len(images) == 1
+            assert images[0].mime_type == "image/png"
+            assert base64.b64decode(images[0].data) == PNG_BYTES
+            assert any(
+                isinstance(block, TextContent)
+                and block.text == "describe this"
+                for block in first.content
+            )
+        finally:
+            await resumed.close()
+
+
+async def _coding_agent_rejects_images_for_non_vision_model() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / "image.png").write_bytes(PNG_BYTES)
+        streams = ScriptedStreams([])
+        model = Model(
+            id="text-only",
+            provider="test",
+            api="openai-completions",
+            supports_vision=False,
+        )
+        agent = CodingAgent(
+            model=model,
+            stream_fn=streams,
+            workspace_root=root,
+            storage_root=root / "state",
+        )
+        attachment = UserAttachment(
+            relative_path="image.png",
+            name="image.png",
+            media_type="image/png",
+        )
+        try:
+            try:
+                await agent.prompt("describe", attachments=[attachment])
+            except ValueError as exc:
+                assert str(exc) == IMAGE_UNSUPPORTED_MESSAGE
+            else:
+                raise AssertionError("Expected non-vision model rejection")
+            assert streams.contexts == []
+        finally:
+            await agent.close()
+
+
+def test_coding_agent_resume_rehydrates_prompt_images() -> None:
+    asyncio.run(_coding_agent_resume_rehydrates_prompt_images())
+
+
+def test_coding_agent_rejects_images_for_non_vision_model() -> None:
+    asyncio.run(_coding_agent_rejects_images_for_non_vision_model())
 
 
 def test_snapshot_to_ui_includes_attachments() -> None:

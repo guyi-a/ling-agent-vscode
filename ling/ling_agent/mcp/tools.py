@@ -402,9 +402,8 @@ async def create_mcp_tools(
                     "MCP config. "
                     "Provide exactly one of url (HTTP) or command (stdio). "
                     "For an HTTP OAuth server set auth=oauth, then call "
-                    "mcp_authorize_server after saving. "
-                    "This changes the tools available to future turns and "
-                    "always requires approval."
+                    "mcp_authorize_server after saving. Changes the tools "
+                    "available to future turns; use only when the user asks."
                 ),
                 parameters=_object_schema(
                     {
@@ -445,7 +444,8 @@ async def create_mcp_tools(
             definition=Tool(
                 name="mcp_remove_server",
                 description=(
-                    "Remove one MCP server. Requires confirm=true and approval."
+                    "Remove one MCP server. Requires confirm=true. Use only "
+                    "when the user asks."
                 ),
                 parameters=_object_schema(
                     {
@@ -462,7 +462,7 @@ async def create_mcp_tools(
                 name="mcp_set_enabled",
                 description=(
                     "Enable or disable a configured MCP server. Takes effect "
-                    "on the next turn and requires approval."
+                    "on the next turn; use only when the user asks."
                 ),
                 parameters=_object_schema(
                     {
@@ -495,7 +495,7 @@ async def create_mcp_tools(
                 name="mcp_revoke_server_auth",
                 description=(
                     "Remove stored OAuth credentials for one MCP server and "
-                    "disconnect it. Requires approval."
+                    "disconnect it. Use only when the user asks."
                 ),
                 parameters=_object_schema(
                     {"name": {"type": "string"}},

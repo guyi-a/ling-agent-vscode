@@ -1,4 +1,4 @@
-"""Plan and todo tools used in plan mode."""
+"""Plan file and todo checklist tools."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ def _plan_arg(call: ToolCall) -> str:
 
 def _todo_list(call: ToolCall) -> list[dict[str, str]]:
     todos = call.arguments.get("todos")
-    if not isinstance(todos, list) or not todos:
-        raise ValueError("todos must be a non-empty array")
+    if not isinstance(todos, list):
+        raise ValueError("todos must be an array")
     parsed: list[dict[str, str]] = []
     in_progress = 0
     for item in todos:
@@ -32,24 +32,30 @@ def _todo_list(call: ToolCall) -> list[dict[str, str]]:
         todo_id = item.get("id")
         content = item.get("content")
         status = item.get("status", "pending")
+        active_form = item.get("activeForm")
         if not isinstance(todo_id, str) or not todo_id.strip():
             raise ValueError("each todo requires a non-empty id")
-        if not isinstance(content, str):
-            raise ValueError("each todo requires content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("each todo requires non-empty content")
         if status not in TODO_STATUSES:
             raise ValueError(
                 "todo status must be one of: "
                 + ", ".join(TODO_STATUSES)
             )
+        if active_form is not None and (
+            not isinstance(active_form, str) or not active_form.strip()
+        ):
+            raise ValueError("todo activeForm must be a non-empty string")
         if status == "in_progress":
             in_progress += 1
-        parsed.append(
-            {
-                "id": todo_id.strip(),
-                "content": content.strip(),
-                "status": status,
-            }
-        )
+        todo: dict[str, str] = {
+            "id": todo_id.strip(),
+            "content": content.strip(),
+            "status": status,
+        }
+        if isinstance(active_form, str):
+            todo["activeForm"] = active_form.strip()
+        parsed.append(todo)
     if in_progress > 1:
         raise ValueError("at most one todo may be in_progress")
     return parsed
@@ -106,8 +112,12 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
             f"- [{todo['status']}] {todo['id']}: {todo['content']}"
             for todo in todos
         ]
+        if todos:
+            output = f"Updated {len(todos)} todo(s):\n" + "\n".join(lines)
+        else:
+            output = "Cleared todos."
         return ToolExecution(
-            output=f"Updated {len(todos)} todo(s):\n" + "\n".join(lines),
+            output=output,
             details={"kind": "todo", "todos": todos},
         )
 
@@ -116,9 +126,9 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
             definition=Tool(
                 name="create_plan",
                 description=(
-                    "Save a markdown implementation plan under "
-                    ".agents/plans for the user to review. Use this in plan "
-                    "mode, then stop and wait for the user to build the plan."
+                    "Save a development plan under .agents/plans for the "
+                    "user to review. Use this in Plan mode, then stop and "
+                    "wait for the user's feedback before implementing."
                 ),
                 parameters={
                     "type": "object",
@@ -135,8 +145,8 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
             definition=Tool(
                 name="update_plan",
                 description=(
-                    "Revise the current plan file during the same planning "
-                    "session."
+                    "Revise the saved development plan during the current "
+                    "Plan mode session."
                 ),
                 parameters={
                     "type": "object",
@@ -154,7 +164,8 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
                 name="todo_write",
                 description=(
                     "Create or update the task checklist for the current "
-                    "execution run. Keep at most one item in progress."
+                    "execution run. Pass an empty todos array to clear it. "
+                    "Keep at most one item in progress."
                 ),
                 parameters={
                     "type": "object",
@@ -165,7 +176,6 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
                         },
                         "todos": {
                             "type": "array",
-                            "minItems": 1,
                             "items": {
                                 "type": "object",
                                 "properties": {
@@ -175,6 +185,7 @@ def create_plan_tools(plans: PlanStore) -> list[AgentTool]:
                                         "type": "string",
                                         "enum": list(TODO_STATUSES),
                                     },
+                                    "activeForm": {"type": "string"},
                                 },
                                 "required": ["id", "content", "status"],
                                 "additionalProperties": False,

@@ -2,7 +2,7 @@ import type { ApiProtocol } from "./apiProtocol";
 
 export type { ApiProtocol } from "./apiProtocol";
 
-export type ApprovalMode = "manual" | "accept-write" | "auto" | "plan";
+export type ApprovalMode = "manual" | "accept-write" | "auto";
 
 export type ToolAction =
   | "Read"

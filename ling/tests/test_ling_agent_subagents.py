@@ -22,7 +22,11 @@ from ling_agent import (
     derive_effect,
 )
 from ling_agent.approvals import create_approval_hook
-from ling_agent.subagents import EXPLORE_TOOL_NAMES, build_explore_prompt
+from ling_agent.subagents import (
+    EXPLORE_TOOL_NAMES,
+    TRACE_OUTPUT_CHARS,
+    build_explore_prompt,
+)
 from ling_agent.tools.subagents import create_subagent_tools
 from ling_ai.events import DoneEvent, StartEvent
 from ling_ai.stream import AssistantMessageEventStream
@@ -182,6 +186,86 @@ def test_explore_subagent_truncates_long_summary() -> None:
         assert result.summary.endswith("…[truncated]")
 
 
+def test_explore_subagent_trace_truncates_tool_output() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / "big.txt").write_text("x" * 6000, encoding="utf-8")
+        helper = RecordingStreams(
+            [
+                _tool_assistant(
+                    "read-1",
+                    "read_file",
+                    {"path": "big.txt"},
+                ),
+                _assistant("Done."),
+            ]
+        )
+        runner = _runner(root, helper)
+
+        result = asyncio.run(
+            runner.spawn_explore(
+                "Read big file",
+                "Read big.txt.",
+                call_id="call-big",
+            )
+        )
+
+        tool_result = result.trace[1]
+        assert tool_result["kind"] == "tool_result"
+        output = tool_result["output"]
+        assert output.endswith("\n…[truncated]")
+        assert len(output) == TRACE_OUTPUT_CHARS + len("\n…[truncated]")
+
+
+def test_explore_subagent_can_be_cancelled_by_call_id() -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        def blocking_stream(model, context, options):
+            stream = AssistantMessageEventStream()
+
+            async def produce() -> None:
+                started.set()
+                assert options.cancel_event is not None
+                await options.cancel_event.wait()
+                message = _assistant("", stop_reason="aborted")
+                stream.push(StartEvent(partial=message))
+                stream.push(DoneEvent(reason="aborted", message=message))
+                stream.end()
+
+            stream.attach_task(
+                asyncio.create_task(produce())
+            )
+            return stream
+
+        with tempfile.TemporaryDirectory() as temp:
+            runner = SubagentRunner(
+                model=Model(
+                    id="test",
+                    provider="test",
+                    api="openai-completions",
+                ),
+                stream_fn=blocking_stream,
+                workspace=Workspace(Path(temp)),
+                config=HarnessConfig(),
+            )
+            task = asyncio.create_task(
+                runner.spawn_explore(
+                    "Cancel me",
+                    "Wait until cancelled.",
+                    call_id="call-cancel",
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
+            assert runner.cancel("call-cancel") is True
+            with pytest.raises(SubagentError, match="interrupted"):
+                await task
+            assert runner.cancel("call-cancel") is False
+            assert runner.cancel("missing") is False
+
+    asyncio.run(scenario())
+
+
 def test_explore_subagent_errors() -> None:
     with tempfile.TemporaryDirectory() as temp:
         empty = RecordingStreams([_assistant("")])
@@ -229,7 +313,7 @@ def test_spawn_subagent_tool_returns_summary_and_details() -> None:
         ]
 
 
-def test_spawn_subagent_effect_and_plan_mode() -> None:
+def test_spawn_subagent_effect_never_requires_approval() -> None:
     with tempfile.TemporaryDirectory() as temp:
         workspace = Workspace(Path(temp))
         call = ToolCall(
@@ -243,15 +327,20 @@ def test_spawn_subagent_effect_and_plan_mode() -> None:
         effect = derive_effect(call, workspace)
         assert isinstance(effect, SubagentEffect)
 
-        hook = create_approval_hook(
-            None,
-            workspace,
-            mode=ApprovalMode.PLAN,
-        )
-        decision = asyncio.run(
-            hook(PreToolUse(call=call, context=ToolContext(step=1)))
-        )
-        assert decision is None
+        for mode in (
+            ApprovalMode.MANUAL,
+            ApprovalMode.ACCEPT_WRITE,
+            ApprovalMode.AUTO,
+        ):
+            hook = create_approval_hook(
+                None,
+                workspace,
+                mode=mode,
+            )
+            decision = asyncio.run(
+                hook(PreToolUse(call=call, context=ToolContext(step=1)))
+            )
+            assert decision is None
 
 
 def test_prompt_includes_subagent_policy() -> None:

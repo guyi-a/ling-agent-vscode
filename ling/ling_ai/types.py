@@ -120,6 +120,8 @@ class Model:
     max_output_tokens: int | None = None
     # Adapter-specific compatibility overrides for OpenAI-compatible providers.
     compat: dict[str, Any] = field(default_factory=dict)
+    # Declared by model settings; None means unknown/not declared.
+    supports_vision: bool | None = None
 
 
 @dataclass(slots=True)

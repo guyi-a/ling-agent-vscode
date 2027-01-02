@@ -5,15 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
 SETTINGS_RELATIVE_PATH = ".agents/settings.local.json"
-_DISALLOWED_SEGMENT = re.compile(r"[$`<>\r\n]")
-_COMMAND_TOKEN = re.compile(
-    r"""^\s*(?:"([^"]+)"|'([^']+)'|(\S+))"""
-)
+_UNSAFE_UNQUOTED = frozenset("$`<>()\r\n")
 _MAX_COMPOUND_RULES = 5
+_MAX_RULE_CHARS = 4096
 
 
 class LocalSettingsError(RuntimeError):
@@ -30,16 +29,23 @@ class LocalSettingsStore:
         )
 
     def allows_command(self, command: str) -> bool:
-        segments = split_compound_command(command)
-        if segments is None:
-            return False
-        if any(_DISALLOWED_SEGMENT.search(segment) for segment in segments):
+        text = command.strip()
+        if not text:
             return False
         patterns = self._allow_commands()
-        return all(
-            any(_matches_command(segment, pattern) for pattern in patterns)
-            for segment in segments
-        )
+        if not patterns:
+            return False
+        if any(not _is_prefix_rule(pattern) and pattern == text for pattern in patterns):
+            return True
+        segments = split_compound_command(text)
+        if segments is None:
+            return False
+        for segment in segments:
+            if _has_unsafe_segment(segment):
+                return False
+            if not any(_matches_command(segment, pattern) for pattern in patterns):
+                return False
+        return True
 
     def allow_commands(self, patterns: list[str]) -> None:
         normalized: list[str] = []
@@ -47,9 +53,8 @@ class LocalSettingsStore:
             value = pattern.strip()
             if (
                 not value
-                or len(value) > 256
-                or "\n" in value
-                or "\r" in value
+                or len(value) > _MAX_RULE_CHARS
+                or "\x00" in value
             ):
                 raise ValueError("Invalid command allow pattern")
             if value not in normalized:
@@ -72,6 +77,18 @@ class LocalSettingsStore:
 
     def allow_command(self, pattern: str) -> None:
         self.allow_commands([pattern])
+
+    def mcp_workspace_config_enabled(self) -> bool:
+        """Whether this trusted local workspace opted into .agents/mcp.json."""
+        document = self._read_document()
+        mcp = document.get("mcp")
+        return isinstance(mcp, dict) and mcp.get("workspaceConfig") is True
+
+    def hooks_enabled(self) -> bool:
+        """Whether this trusted local workspace opted into .agents/hooks.json."""
+        document = self._read_document()
+        hooks = document.get("hooks")
+        return isinstance(hooks, dict) and hooks.get("enabled") is True
 
     def _allow_commands(self) -> list[str]:
         document = self._read_document()
@@ -109,20 +126,27 @@ class LocalSettingsStore:
 
 
 def command_allow_patterns(command: str) -> list[str] | None:
-    """Build one ``executable:*`` rule per subcommand.
+    """Build allow rules for a command.
 
-    Compound commands are split on shell separators. If any part cannot be
-    represented safely, or there are more than five subcommands, no rules
-    are offered.
+    Compound commands become one prefix rule per simple subcommand. Commands
+    that cannot be represented safely fall back to one exact-command rule so
+    the approval UI can always remember them.
     """
-    segments = split_compound_command(command)
-    if segments is None or len(segments) > _MAX_COMPOUND_RULES:
+    text = command.strip()
+    if not text:
         return None
+    segments = split_compound_command(text)
+    if (
+        segments is None
+        or len(segments) > _MAX_COMPOUND_RULES
+        or any(_has_unsafe_segment(segment) for segment in segments)
+    ):
+        return [text]
     patterns: list[str] = []
     for segment in segments:
-        pattern = _segment_pattern(segment)
+        pattern = _segment_prefix_pattern(segment)
         if pattern is None:
-            return None
+            return [text]
         if pattern not in patterns:
             patterns.append(pattern)
     return patterns or None
@@ -187,47 +211,106 @@ def split_compound_command(command: str) -> list[str] | None:
     return segments
 
 
-def _segment_pattern(segment: str) -> str | None:
-    if not segment or _DISALLOWED_SEGMENT.search(segment):
-        return None
-    match = _COMMAND_TOKEN.match(segment)
-    if match is None:
-        return None
-    token = next(
-        (item for item in match.groups() if item),
-        "",
-    ).strip()
-    if not token or "=" in token:
-        return None
-    return f"{token}:*"
+def _has_unsafe_segment(segment: str) -> bool:
+    quote: str | None = None
+    for char in segment:
+        if quote is not None:
+            if quote == '"' and char in ("$", "`"):
+                return True
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if char in _UNSAFE_UNQUOTED:
+            return True
+    return quote is not None
 
 
-def _command_token(command: str) -> str:
-    match = _COMMAND_TOKEN.match(command)
-    if match is None:
-        return command.strip()
-    return next(
-        (item for item in match.groups() if item),
-        "",
-    ).strip()
+def _is_prefix_rule(pattern: str) -> bool:
+    value = pattern.strip()
+    return value == "*" or value.endswith(":*") or value.endswith(" *")
+
+
+def _prefix_text(pattern: str) -> str | None:
+    value = pattern.strip()
+    if value == "*":
+        return "*"
+    if value.endswith(":*"):
+        return value[:-2].rstrip()
+    if value.endswith(" *"):
+        return value[:-2].rstrip()
+    return None
+
+
+def _split_tokens(text: str) -> list[str] | None:
+    try:
+        raw_tokens = shlex.split(text, posix=False)
+    except ValueError:
+        return None
+    tokens: list[str] = []
+    for raw in raw_tokens:
+        token = raw.strip()
+        if (
+            len(token) >= 2
+            and token[0] == token[-1]
+            and token[0] in ("'", '"')
+        ):
+            token = token[1:-1]
+        if token:
+            tokens.append(token)
+    return tokens
+
+
+def _segment_prefix_pattern(segment: str) -> str | None:
+    tokens = _split_tokens(segment)
+    if not tokens or "=" in tokens[0]:
+        return None
+    prefix = [tokens[0]]
+    if len(tokens) >= 2 and not tokens[1].startswith("-"):
+        prefix.append(tokens[1])
+    quoted: list[str] = []
+    for token in prefix:
+        if '"' in token or "'" in token:
+            return None
+        if any(char.isspace() for char in token):
+            quoted.append(f'"{token}"')
+        else:
+            quoted.append(token)
+    pattern = f"{' '.join(quoted)}:*"
+    if len(pattern) > 512:
+        return None
+    return pattern
+
+
+def _matches_prefix(command: str, prefix: str) -> bool:
+    if not prefix:
+        return False
+    text = command.strip()
+    if text == prefix:
+        return True
+    command_tokens = _split_tokens(text)
+    if command_tokens is None:
+        return False
+    if command_tokens and command_tokens[0] == prefix:
+        return True
+    prefix_tokens = _split_tokens(prefix)
+    if not prefix_tokens or len(command_tokens) < len(prefix_tokens):
+        return False
+    return command_tokens[: len(prefix_tokens)] == prefix_tokens
 
 
 def _matches_command(command: str, pattern: str) -> bool:
-    if pattern.endswith(":*"):
-        prefix = pattern[:-2].strip()
-        if not prefix:
-            return False
-        token = _command_token(command)
-        if token == prefix or token.startswith(f"{prefix} "):
+    value = pattern.strip()
+    if not value:
+        return False
+    prefix = _prefix_text(value)
+    if prefix is not None:
+        if prefix == "*":
             return True
-        # Also accept manually written multi-word prefixes such as
-        # "npm install:*" even though generated rules stop at the executable.
-        return (
-            command == prefix
-            or command.startswith(f"{prefix} ")
-            or command.startswith(f"{prefix}\t")
-        )
-    return command == pattern
+        return _matches_prefix(command, prefix)
+    return command.strip() == value
 
 
 __all__ = [

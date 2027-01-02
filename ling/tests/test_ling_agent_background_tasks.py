@@ -239,6 +239,97 @@ def test_background_tool_returns_task_id() -> None:
         asyncio.run(_background_tool(Path(temp)))
 
 
+class TracingRunner:
+    def __init__(self) -> None:
+        self.trace_sink = None
+
+    async def spawn_explore(
+        self,
+        description: str,
+        prompt: str,
+        *,
+        call_id: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> SubagentResult:
+        if self.trace_sink is not None:
+            result = self.trace_sink(
+                call_id or "subagent",
+                {
+                    "kind": "assistant",
+                    "id": "assistant-1",
+                    "text": f"trace:{description}",
+                },
+            )
+            if asyncio.iscoroutine(result):
+                await result
+        return SubagentResult(
+            summary=f"summary:{description}",
+            trace=(),
+        )
+
+
+async def _background_trace_forwarding(root: Path) -> None:
+    workspace = root / "workspace"
+    workspace.mkdir()
+    store = SQLiteSessionStore(root / "sessions.db")
+    await store.upsert_session(
+        SessionRecord(
+            session_id="session-1",
+            workspace_root=workspace,
+            title="test",
+            status="idle",
+            created_at=1,
+            updated_at=1,
+        )
+    )
+    traced: list[tuple[str, dict[str, object]]] = []
+
+    async def on_trace(call_id: str, entry: dict[str, object]) -> None:
+        traced.append((call_id, entry))
+
+    manager = BackgroundTaskManager(
+        store,
+        lambda _workspace: TracingRunner(),
+        HarnessConfig(),
+        on_trace=on_trace,
+    )
+    await manager.start()
+    try:
+        task = await manager.submit(
+            session_id="session-1",
+            workspace_root=workspace,
+            run_id="run-1",
+            tool_call_id="call-trace",
+            description="trace me",
+            prompt="trace me",
+        )
+        for _ in range(200):
+            current = await manager.get(task.id)
+            if current is not None and current.status == "completed":
+                break
+            await asyncio.sleep(0.01)
+        current = await manager.get(task.id)
+        assert current is not None and current.status == "completed"
+        assert traced == [
+            (
+                "call-trace",
+                {
+                    "kind": "assistant",
+                    "id": "assistant-1",
+                    "text": "trace:trace me",
+                },
+            )
+        ]
+    finally:
+        await manager.close()
+        await store.close()
+
+
+def test_background_subagent_trace_is_forwarded() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        asyncio.run(_background_trace_forwarding(Path(temp)))
+
+
 def _sleep(seconds: float) -> str:
     if os.name == "nt":
         return f"Start-Sleep -Milliseconds {int(seconds * 1000)}"

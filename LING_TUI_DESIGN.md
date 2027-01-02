@@ -1,9 +1,10 @@
 # Ling TUI 设计与开发说明
 
-> 状态：阶段 0–3 已实现并通过真实终端验收；打包/发布待用户确认后执行  
-> 日期：2026-11-19  
-> 目标读者：在本仓库里继续开发的 Claude / 工程师  
-> 核心约束：**不修改 Orca 源码**，不修改 `ling_rpc` 协议  
+> 状态：阶段 0–3 已实现并通过真实终端验收；打包/发布待用户确认后执行
+> 更新（2027-01-02）：当前实现、平台、配置/数据路径与功能特性以 `README.md`、`AGENTS.md` 和 `ling-cli/README.md` 为准；本文档保留 2026-11-19 的历史设计与验收记录（其中 Windows-only、旧配置路径、旧 sidecar 文件名等为当时状态）。
+> 日期：2026-11-19
+> 目标读者：在本仓库里继续开发的 Claude / 工程师
+> 核心约束：**不修改 Orca 源码**，不修改 `ling_rpc` 协议
 > 技术栈决定（2026-11-19）：**TypeScript/Node 24 + Ink 8**，npm 包名 `ling-agent`，命令 `ling`；sidecar 继续用 Python 实现，发布时以 PyInstaller 的 `ling-sidecar.exe` 随包分发。
 
 开发前先读 `AGENTS.md` 和本文档。阶段 0–3 已完成（真实 payload 见 5.7）；`ling-cli/` 已能启动 sidecar、Markdown 对话、审批/问题、历史/队列/后台任务，并通过 Orca 终端真机验收。打包/发布待用户确认。文中仍保留的 Python/Rich/prompt_toolkit 段落是历史方案，不要再照它实现。
@@ -87,10 +88,10 @@ Orca 终端（或 Windows Terminal / VS Code 终端）
 
 ### 2.3 配置与状态位置
 
-- Ling 配置：`%APPDATA%\Ling\config.json`（Windows）。
-- Ling 历史数据库：`%LOCALAPPDATA%\ling-agent\sessions.db`（通过 `default_state_root()`）。
-- Ling 全局记忆：`%APPDATA%\Ling\memory\*.md`。
-- MCP 配置：`%APPDATA%\Ling\mcp.json`。
+- Ling 配置：Windows `%APPDATA%\Ling\config.json`；macOS `~/.config/ling-agent/config.json`（旧路径只读回退）。
+- Ling 历史数据库：Windows `%LOCALAPPDATA%\ling-agent\sessions.db`；macOS `~/Library/Application Support/ling-agent/sessions.db`（通过 `default_state_root()`）。
+- Ling 全局记忆：`~/.agents/memory/*.md`（首次从旧平台目录复制迁移，`LING_GLOBAL_MEMORY_ROOT` 可覆盖）。
+- MCP 配置：`~/.agents/mcp.json`（`LING_MCP_CONFIG` 可覆盖；项目 `.agents/mcp.json` 需本地信任后启用）。
 - 工作区运行时状态：`<workspace>\.agents\`（记忆、计划、附件、后台日志等）。
 
 TUI 默认复用这些位置，**不要**默认覆盖 `LING_STORAGE_ROOT`，否则会和 VS Code 里的历史记录分叉。
@@ -143,7 +144,7 @@ node bin/ling.js --workspace E:\some-workspace
 ```text
 --workspace PATH        工作区，默认当前目录
 --resume / --continue   打开该工作区最近一次会话；默认新建
---mode MODE             manual | accept-write | auto | plan，默认 manual
+--mode MODE             manual | accept-write | auto，默认 manual
 --model NAME            覆盖 config.json 的 model
 --effort LEVEL          low | medium | high | xhigh | max，默认读 config
 --api PROTOCOL          openai-completions | anthropic-messages
@@ -206,7 +207,7 @@ Enter 发送 · Shift+Tab 切换模式 · Ctrl+C 取消 · /help · 1/2/3 审批
 ### 3.3 输入与快捷键
 
 - `Enter`：发送；输入 `/` 打开命令菜单时执行选中的命令。
-- `Shift+Tab`：按 `manual → accept-write → auto → plan` 循环切换审批模式；运行中会提示先取消。
+- `Shift+Tab`：按 `manual → accept-write → auto` 循环切换审批模式；运行中会提示先取消。
 - `Ctrl+Alt+T`：展开/收起 thinking 块。只对最近一轮生效：最后一条 assistant 消息会暂缓进入 `<Static>`，被下一条用户消息顶掉时才写入 scrollback。
 - `Ctrl+C`：有运行中的 run 时先取消 run；空闲时退出。
 - `Ctrl+D`：输入为空时退出。
@@ -266,7 +267,7 @@ Enter 发送 · Shift+Tab 切换模式 · Ctrl+C 取消 · /help · 1/2/3 审批
 }
 ```
 
-`status` 的取值：`Waiting`、`Running`、`Completed`、`Failed`、`Cancelled`。  
+`status` 的取值：`Waiting`、`Running`、`Completed`、`Failed`、`Cancelled`。
 `action` 的取值：`Read`、`Edit`、`Run`、`Skill`、`Plan`、`Todo`、`Subagent`、`Browser`、`Computer`、`Web`、`Memory`、`MCP`。
 
 MVP 渲染建议：
@@ -430,7 +431,7 @@ UI 要点（已实现）：
 
 状态信息放在输入框内部（输入框第一行），不单独占对话区：
 
-- approval mode：`manual` / `accept-write` / `auto` / `plan`，用颜色区分（manual 蓝、accept-write 黄、auto 绿、plan 品红）。
+- approval mode：`manual` / `accept-write` / `auto`，用颜色区分（manual 蓝、accept-write 黄、auto 绿）。
 - workspace 名称或路径末尾。
 - model。
 - phase：`idle` / `running` / `waiting_approval` / `cancelled` / `failed`。
@@ -456,7 +457,6 @@ UI 要点（已实现）：
   - `/mode manual`
   - `/mode accept-write`
   - `/mode auto`
-  - `/mode plan`
 - `/effort`：设置下一条消息的 `reasoning`；不写 config，只影响本 TUI 进程。
   - `/effort low|medium|high|xhigh|max`
 - `/history [query]`：`session.list` 或 `session.search`，在 overlay 里显示最近会话；`↑/↓` 选择，`Enter` 通过 `session.open` 恢复并继续，`Esc` 关闭。
@@ -497,8 +497,8 @@ UI 要点（已实现）：
 3. `session.open`，带上 `sessionId` 和 `workspaceRoot`。
 4. 用返回的 snapshot 渲染。
 
-`session.list` 只返回当前工作区、最多 50 条。  
-`session.open` 会恢复会话；之后 `session.start` 继续同一会话。  
+`session.list` 只返回当前工作区、最多 50 条。
+`session.open` 会恢复会话；之后 `session.start` 继续同一会话。
 `session.history` 是只读的历史快照，不适合“继续聊”；继续聊要用 `session.open`。
 
 历史打开后：
@@ -837,7 +837,7 @@ return { kind: "python", command: python, args: ["-m", "ling_rpc"],
 ```
 
 - `reasoning` 可选值：`low`、`medium`、`high`、`xhigh`、`max`；`auto` / `null` 表示不指定。
-- `approvalMode` 可选值：`manual`、`accept-write`、`auto`、`plan`。
+- `approvalMode` 可选值：`manual`、`accept-write`、`auto`。
 - 运行中再次调用会入队，返回 `queued: true`。
 - 返回 `{"accepted": true}` 或 `{"accepted": true, "queued": true, "queueLength": N}`。
 
@@ -1318,27 +1318,27 @@ CI：`.github/workflows/ling-cli.yml` 在 Windows 上跑 `npm ci` + `npm test`�
 
 ### 9.1 审批只在 snapshot 里
 
-当前 RPC 没有单独的 `approval.requested` UI 事件；审批通过 `session.snapshot` 的 `pendingApprovals` 出现。  
-TUI 不要假设会有 `approval.requested` 通知；以 snapshot 为准。  
+当前 RPC 没有单独的 `approval.requested` UI 事件；审批通过 `session.snapshot` 的 `pendingApprovals` 出现。
+TUI 不要假设会有 `approval.requested` 通知；以 snapshot 为准。
 `question.requested` 有独立事件，但 snapshot 里的 `pendingQuestions` 也要作为兜底。
 
 ### 9.2 `approval.resolve` 不是“永久允许”
 
-`approved: true` 只代表本次允许。  
-写文件的“以后都允许”必须通过 `session.setMode("accept-write")`。  
-命令的“以后不再问”通过 `remember: true` 写入 workspace 的 `.agents/settings.local.json`。  
+`approved: true` 只代表本次允许。
+写文件的“以后都允许”必须通过 `session.setMode("accept-write")`。
+命令的“以后不再问”通过 `remember: true` 写入 workspace 的 `.agents/settings.local.json`。
 不要把 `remember` 当成通用的 always-allow。
 
 ### 9.3 并发客户端
 
-不要在同一个工作区同时用 VS Code 和 TUI 操作同一个活动会话。  
-每个 sidecar 有自己的活动 agent；历史数据库是共享的，但运行态不共享。  
+不要在同一个工作区同时用 VS Code 和 TUI 操作同一个活动会话。
+每个 sidecar 有自己的活动 agent；历史数据库是共享的，但运行态不共享。
 如果必须同时开，至少使用不同的工作区，或在 TUI 里只做只读历史查看。
 
 ### 9.4 Orca 终端快捷键
 
-Orca 可能拦截部分快捷键（例如终端面板快捷键）。  
-所有核心操作都要有斜杠命令兜底；不要只依赖单键。  
+Orca 可能拦截部分快捷键（例如终端面板快捷键）。
+所有核心操作都要有斜杠命令兜底；不要只依赖单键。
 如果 Shift+Enter 不可用，使用 Alt+Enter / Ctrl+J。
 
 ### 9.5 终端渲染
@@ -1360,8 +1360,8 @@ Orca 可能拦截部分快捷键（例如终端面板快捷键）。
 
 ### 9.7 不修改 ling_rpc
 
-优先只加 TUI 客户端。  
-如果 TUI 发现某个数据缺失（例如审批 diff 的历史内容），优先在客户端用已有 `arguments` 和 `changes.*` 解决。  
+优先只加 TUI 客户端。
+如果 TUI 发现某个数据缺失（例如审批 diff 的历史内容），优先在客户端用已有 `arguments` 和 `changes.*` 解决。
 只有在确实无法实现时，才考虑给 `ling_rpc` 增加**向后兼容的**只读字段/方法，并保持协议版本 1；不要在 TUI 阶段重构 sidecar。
 
 ---

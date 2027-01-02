@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -21,12 +23,10 @@ from ling_agent import (
     classify_browser_action,
     derive_effect,
 )
-from ling_agent.approvals import create_approval_hook
-from ling_agent.effects import plan_mode_denial
 from ling_agent.browser_bridge import MAX_RESULT_BYTES
 from ling_agent.tools.browser import _cap_json, create_browser_tools
 from ling_ai.types import Model, ToolCall
-from ling_core import PreToolUse, ToolContext
+from ling_core import ToolContext
 from ling_rpc.ui_events import _tool_entry
 
 
@@ -227,53 +227,27 @@ def test_browser_effect_classification_and_approval() -> None:
         assert readonly.classification == "readonly"
         assert readonly.target == "https://example.com"
         assert approval_reason(readonly, ApprovalMode.MANUAL) is None
-        assert plan_mode_denial(readonly) is None
 
         click = effect("click")
         assert click.classification == "mutating"
-        assert approval_reason(click, ApprovalMode.MANUAL) == (
-            "browser click"
-        )
-        assert approval_reason(click, ApprovalMode.ACCEPT_WRITE) == (
-            "browser click"
-        )
-        assert approval_reason(click, ApprovalMode.AUTO) is None
-        assert plan_mode_denial(click) is not None
+        for mode in (
+            ApprovalMode.MANUAL,
+            ApprovalMode.ACCEPT_WRITE,
+            ApprovalMode.AUTO,
+        ):
+            assert approval_reason(click, mode) is None
 
         script = effect("execute_script")
         assert script.classification == "script"
-        assert approval_reason(script, ApprovalMode.AUTO) is None
-        assert approval_reason(script, ApprovalMode.PLAN) == (
-            "browser execute_script"
-        )
+        for mode in (
+            ApprovalMode.MANUAL,
+            ApprovalMode.ACCEPT_WRITE,
+            ApprovalMode.AUTO,
+        ):
+            assert approval_reason(script, mode) is None
 
         assert classify_browser_action("list_pages") == "readonly"
         assert classify_browser_action("type") == "mutating"
-
-
-def test_plan_mode_hook_blocks_mutating_browser_action() -> None:
-    with tempfile.TemporaryDirectory() as temp:
-        workspace = Workspace(Path(temp))
-        hook = create_approval_hook(
-            None,
-            workspace,
-            mode=ApprovalMode.PLAN,
-        )
-        call = ToolCall(
-            id="call-1",
-            name="browser_bridge",
-            arguments={
-                "action": "open_tab",
-                "browser_id": "browser-1",
-                "url": "https://example.com",
-            },
-        )
-        decision = asyncio.run(
-            hook(PreToolUse(call=call, context=ToolContext(step=1)))
-        )
-        assert decision is not None
-        assert decision.allowed is False
-        assert "Plan mode" in (decision.reason or "")
 
 
 def test_prompt_and_tool_registration() -> None:
@@ -310,7 +284,7 @@ def test_coding_agent_registers_browser_tool() -> None:
         )
         names = {
             tool.definition.name
-            for tool in agent._create_tools(ApprovalMode.PLAN)
+            for tool in agent._create_tools()
         }
         assert "browser_bridge" in names
 
@@ -325,8 +299,55 @@ def test_coding_agent_registers_browser_tool() -> None:
         )
         assert "browser_bridge" not in {
             tool.definition.name
-            for tool in without._create_tools(ApprovalMode.MANUAL)
+            for tool in without._create_tools()
         }
+
+
+def test_orca_surface_hides_ling_browser_tool_and_skill() -> None:
+    async def stream(*args, **kwargs):
+        raise AssertionError("stream must not run")
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        skill_dir = root / "builtin" / "browser-bridge"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: browser-bridge\ndescription: Ling browser\n"
+            "source: ling\n---\n\nUse browser_bridge.\n",
+            encoding="utf-8",
+        )
+        workspace = root / "workspace"
+        workspace.mkdir()
+        with patch.dict(os.environ, {"LING_SURFACE": "orca"}):
+            agent = CodingAgent(
+                model=Model(
+                    id="test",
+                    provider="test",
+                    api="openai-completions",
+                ),
+                stream_fn=stream,
+                workspace_root=workspace,
+                builtin_skills_root=root / "builtin",
+                browser_bridge=FakeBridge(),
+            )
+            tools = agent._create_tools()
+            names = {tool.definition.name for tool in tools}
+            assert "browser_bridge" not in names
+            load_skill = next(
+                tool for tool in tools if tool.definition.name == "load_skill"
+            )
+            result = load_skill.handler(
+                ToolCall(
+                    id="load-browser",
+                    name="load_skill",
+                    arguments={"name": "browser-bridge"},
+                ),
+                ToolContext(step=1),
+            )
+            assert result.is_error is True
+            payload = json.loads(result.output)
+            assert payload["ok"] is False
+            assert payload["available"] == []
 
 
 def test_browser_ui_entry() -> None:

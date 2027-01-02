@@ -82,7 +82,7 @@ function buildOptions(
   const mode =
     parseChoice<ApprovalMode>(
       parsed.mode,
-      ["manual", "accept-write", "auto", "plan"],
+      ["manual", "accept-write", "auto"],
       "mode",
     ) ?? "manual";
   const explicitEffort = parseChoice<Effort>(

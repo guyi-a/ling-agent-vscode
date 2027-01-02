@@ -6,12 +6,11 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-
-from .paths import default_config_root
 
 MEMORY_DIRECTORY = ".agents/memory"
 MAX_MEMORY_CHARS = 12_000
@@ -40,16 +39,80 @@ def workspace_memory_root(workspace_root: str | Path) -> Path:
     return Path(workspace_root) / MEMORY_DIRECTORY
 
 
+def _default_shared_global_memory_root() -> Path:
+    return Path.home() / ".agents" / "memory"
+
+
 def default_global_memory_root() -> Path:
     override = os.environ.get("LING_GLOBAL_MEMORY_ROOT", "").strip()
     if override:
         return Path(override).expanduser()
+    return _default_shared_global_memory_root()
+
+
+def legacy_global_memory_roots() -> tuple[Path, ...]:
+    """Return pre-shared-location global memory roots for this platform."""
     if sys.platform == "darwin":
-        return default_config_root() / "memory"
-    appdata = os.environ.get("APPDATA", "").strip()
-    if appdata:
-        return Path(appdata) / "Ling" / "memory"
-    return Path.home() / ".agents" / "memory"
+        return (
+            Path.home()
+            / "Library"
+            / "Application Support"
+            / "Ling"
+            / "memory",
+        )
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return (base / "Ling" / "memory",)
+    return ()
+
+
+def migrate_legacy_global_memory_root(
+    target: str | Path | None = None,
+) -> tuple[str, ...]:
+    """Copy a legacy platform memory directory into the shared location once.
+
+    The source directory is kept untouched. If the shared target already
+    exists, it wins and no migration is attempted. Failures are returned as
+    diagnostics so callers can surface them without losing access to the
+    current workspace memory.
+    """
+    if target is None:
+        if os.environ.get("LING_GLOBAL_MEMORY_ROOT", "").strip():
+            return ()
+        destination = _default_shared_global_memory_root().resolve()
+    else:
+        destination = Path(target).expanduser().resolve()
+    if destination.exists():
+        return ()
+
+    diagnostics: list[str] = []
+    for legacy in legacy_global_memory_roots():
+        legacy_root = legacy.expanduser().resolve()
+        if not legacy_root.is_dir():
+            continue
+        temporary = destination.with_name(
+            f".{destination.name}.migrating-{os.getpid()}"
+        )
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if temporary.exists():
+                shutil.rmtree(temporary)
+            shutil.copytree(legacy_root, temporary)
+            if destination.exists():
+                shutil.rmtree(temporary, ignore_errors=True)
+                return ()
+            os.replace(temporary, destination)
+            return ()
+        except OSError as exc:
+            shutil.rmtree(temporary, ignore_errors=True)
+            if destination.exists():
+                return ()
+            diagnostics.append(
+                f"Unable to migrate global memory from {legacy_root} "
+                f"to {destination}: {exc}"
+            )
+    return tuple(diagnostics)
 
 
 def load_memories(
@@ -80,13 +143,16 @@ def inspect_memories(
     global_root: str | Path | None = None,
 ) -> MemoryLoadResult:
     workspace = Path(workspace_root).resolve()
+    diagnostics: list[str] = []
     roots: list[tuple[Literal["global", "workspace"], Path]] = []
     if global_root is not None:
-        roots.append(("global", Path(global_root).expanduser().resolve()))
+        resolved_global = Path(global_root).expanduser().resolve()
+        if resolved_global == _default_shared_global_memory_root().resolve():
+            diagnostics.extend(migrate_legacy_global_memory_root(resolved_global))
+        roots.append(("global", resolved_global))
     roots.append(("workspace", workspace_memory_root(workspace).resolve()))
 
     loaded: list[ProjectMemory] = []
-    diagnostics: list[str] = []
     for scope, root in roots:
         root_memories, root_diagnostics = _load_root(root, scope, workspace)
         loaded.extend(root_memories)
@@ -177,12 +243,32 @@ def format_memories_for_prompt(
     return "\n".join(sections)
 
 
+_MEMORY_FILE_CACHE: dict[
+    tuple[str, str, str],
+    tuple[int, int, ProjectMemory],
+] = {}
+_MEMORY_FILE_CACHE_LIMIT = 512
+
+
 def _load_memory(
     path: Path,
     *,
     scope: Literal["global", "workspace"],
     workspace_root: Path,
 ) -> ProjectMemory | None:
+    cache_key = (str(path), scope, str(workspace_root))
+    try:
+        stat = path.stat()
+    except OSError:
+        stat = None
+    if stat is not None:
+        cached = _MEMORY_FILE_CACHE.get(cache_key)
+        if (
+            cached is not None
+            and cached[0] == stat.st_mtime_ns
+            and cached[1] == stat.st_size
+        ):
+            return cached[2]
     text = path.read_text(encoding="utf-8")
     frontmatter, body = _parse_frontmatter(text)
     body = body.strip()
@@ -207,7 +293,7 @@ def _load_memory(
         if scope == "workspace"
         else str(path.resolve())
     )
-    return ProjectMemory(
+    memory = ProjectMemory(
         name=name,
         description=description,
         body=body,
@@ -217,6 +303,15 @@ def _load_memory(
         always_apply=always_apply,
         globs=globs,
     )
+    if stat is not None:
+        if len(_MEMORY_FILE_CACHE) >= _MEMORY_FILE_CACHE_LIMIT:
+            _MEMORY_FILE_CACHE.clear()
+        _MEMORY_FILE_CACHE[cache_key] = (
+            stat.st_mtime_ns,
+            stat.st_size,
+            memory,
+        )
+    return memory
 
 
 def _parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -319,11 +414,31 @@ class MemoryStore:
             if global_root is not None
             else None
         )
+        self._migration_diagnostics: tuple[str, ...] = ()
+        if (
+            self.global_root is not None
+            and self.global_root
+            == _default_shared_global_memory_root().resolve()
+        ):
+            self._migration_diagnostics = migrate_legacy_global_memory_root(
+                self.global_root
+            )
 
     def list(self) -> MemoryLoadResult:
-        return inspect_memories(
+        result = inspect_memories(
             self.workspace_root,
             global_root=self.global_root,
+        )
+        if not self._migration_diagnostics:
+            return result
+        diagnostics = tuple(
+            dict.fromkeys(
+                (*self._migration_diagnostics, *result.diagnostics)
+            )
+        )
+        return MemoryLoadResult(
+            memories=result.memories,
+            diagnostics=diagnostics,
         )
 
     def write(
@@ -412,6 +527,8 @@ __all__ = [
     "default_global_memory_root",
     "format_memories_for_prompt",
     "inspect_memories",
+    "legacy_global_memory_roots",
     "load_memories",
+    "migrate_legacy_global_memory_root",
     "workspace_memory_root",
 ]

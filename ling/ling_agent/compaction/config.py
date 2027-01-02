@@ -10,9 +10,11 @@ from math import floor
 class CompactionConfig:
     enabled: bool = True
     window_nominal_tokens: int = 1_000_000
-    window_usable_ratio: float = 0.9
-    reserved_output_tokens: int = 32_000
-    buffer_tokens: int = 20_000
+    # Claude Code-style budget: 5% held back from the nominal model window,
+    # then a ~33k autocompact buffer before the compaction threshold.
+    window_usable_ratio: float = 0.95
+    reserved_output_tokens: int = 0
+    buffer_tokens: int = 33_000
     keep_last_user_turns: int = 5
     chars_per_token: int = 4
     summarizer_max_tokens: int = 4_096
@@ -39,12 +41,13 @@ class CompactionConfig:
             raise ValueError("summarizer_timeout_seconds must be positive")
 
 
+def effective_window_tokens(config: CompactionConfig) -> int:
+    usable = floor(config.window_nominal_tokens * config.window_usable_ratio)
+    return max(1, usable - config.reserved_output_tokens)
+
+
 def threshold_tokens(config: CompactionConfig) -> int:
-    raw = (
-        floor(config.window_nominal_tokens * config.window_usable_ratio)
-        - config.reserved_output_tokens
-        - config.buffer_tokens
-    )
+    raw = effective_window_tokens(config) - config.buffer_tokens
     return max(raw, 1024)
 
 
@@ -56,4 +59,9 @@ def chars_per_token(config: CompactionConfig) -> int:
     )
 
 
-__all__ = ["CompactionConfig", "chars_per_token", "threshold_tokens"]
+__all__ = [
+    "CompactionConfig",
+    "chars_per_token",
+    "effective_window_tokens",
+    "threshold_tokens",
+]

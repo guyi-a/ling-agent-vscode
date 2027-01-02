@@ -1388,8 +1388,7 @@ function isApprovalMode(value: unknown): value is ApprovalMode {
   return (
     value === "manual" ||
     value === "accept-write" ||
-    value === "auto" ||
-    value === "plan"
+    value === "auto"
   );
 }
 

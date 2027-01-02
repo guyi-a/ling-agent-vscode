@@ -1,0 +1,124 @@
+{
+  "commands": [
+    {
+      "name": "replay-command",
+      "description": "Replay custom command",
+      "argumentHint": "[path]"
+    }
+  ],
+  "usage": {
+    "contextWindowTokens": 100000,
+    "usedTokens": 1200
+  },
+  "events": [
+    {
+      "type": "session.snapshot",
+      "snapshot": {
+        "phase": "running",
+        "entries": [],
+        "pendingApprovals": [],
+        "pendingQuestions": [],
+        "queuedMessages": [],
+        "backgroundTasks": [],
+        "computerSession": null,
+        "error": null
+      }
+    },
+    {
+      "type": "session.snapshot",
+      "snapshot": {
+        "phase": "running",
+        "title": "Replay Fixture Title",
+        "entries": [
+          {
+            "kind": "tool",
+            "runId": "run-1",
+            "tool": {
+              "id": "call-replay-1",
+              "name": "read_file",
+              "status": "running",
+              "arguments": {
+                "path": "README.md"
+              },
+              "output": ""
+            }
+          }
+        ],
+        "pendingApprovals": [],
+        "pendingQuestions": [],
+        "queuedMessages": [],
+        "backgroundTasks": [],
+        "computerSession": null,
+        "error": null
+      }
+    },
+    {
+      "type": "message.delta",
+      "messageId": "assistant-1",
+      "delta": "Replay "
+    },
+    {
+      "type": "message.delta",
+      "messageId": "assistant-1",
+      "delta": "answer"
+    },
+    {
+      "type": "session.snapshot",
+      "snapshot": {
+        "phase": "idle",
+        "title": "Replay Fixture Title",
+        "entries": [
+          {
+            "kind": "tool",
+            "runId": "run-1",
+            "tool": {
+              "id": "call-replay-1",
+              "name": "read_file",
+              "status": "completed",
+              "arguments": {
+                "path": "README.md"
+              },
+              "output": "REPLAY_TOOL_OUTPUT"
+            }
+          },
+          {
+            "kind": "message",
+            "runId": "run-1",
+            "message": {
+              "id": "assistant-1",
+              "role": "assistant",
+              "content": "Replay answer",
+              "streaming": false
+            }
+          }
+        ],
+        "pendingApprovals": [],
+        "pendingQuestions": [],
+        "queuedMessages": [],
+        "backgroundTasks": [],
+        "computerSession": null,
+        "error": null
+      }
+    }
+  ],
+  "compactionEvents": [
+    {
+      "type": "compaction.update",
+      "compaction": {
+        "compactionId": "cmp-replay",
+        "status": "in_progress",
+        "mode": "manual"
+      }
+    },
+    {
+      "type": "compaction.update",
+      "compaction": {
+        "compactionId": "cmp-replay",
+        "status": "completed",
+        "mode": "manual",
+        "summary": "## Replay summary",
+        "replacedCount": 2
+      }
+    }
+  ]
+}

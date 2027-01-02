@@ -9,6 +9,7 @@ from pathlib import Path
 from ling_ai.types import ToolCall
 from ling_agent import (
     ApprovalDecision,
+    ApprovalKind,
     ApprovalManager,
     ApprovalMode,
     ApprovalRequest,
@@ -145,6 +146,25 @@ async def _hook_modes(root: Path) -> None:
     manual_write = await manual(write_event)
     assert manual_write is not None and manual_write.allowed
     assert len(manual_handler.requests) == 1
+    manual_command = await manual(command_event)
+    assert manual_command is not None and manual_command.allowed
+    assert len(manual_handler.requests) == 2
+    assert manual_handler.requests[-1].kind is ApprovalKind.COMMAND
+
+    accept_handler = DecisionHandler(ApprovalDecision.ALLOW_ONCE)
+    accept = create_approval_hook(
+        accept_handler,
+        workspace,
+        mode=ApprovalMode.ACCEPT_WRITE,
+    )
+    assert await accept(write_event) is None
+    assert await accept(sensitive_event) is None
+    assert len(accept_handler.requests) == 0
+    accept_command = await accept(command_event)
+    assert accept_command is not None and accept_command.allowed
+    accept_destructive = await accept(destructive_event)
+    assert accept_destructive is not None and accept_destructive.allowed
+    assert len(accept_handler.requests) == 2
 
     auto_handler = DecisionHandler(ApprovalDecision.ALLOW_ONCE)
     auto = create_approval_hook(
@@ -154,8 +174,6 @@ async def _hook_modes(root: Path) -> None:
     )
     assert await auto(write_event) is None
     assert await auto(command_event) is None
-    assert len(auto_handler.requests) == 0
-
     assert await auto(destructive_event) is None
     assert await auto(sensitive_event) is None
     assert len(auto_handler.requests) == 0

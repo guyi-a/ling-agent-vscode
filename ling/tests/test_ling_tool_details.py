@@ -31,6 +31,7 @@ def _item(
     arguments: dict,
     *,
     output: str = "",
+    error: str | None = None,
     details: object | None = None,
 ) -> ToolTimelineItem:
     return ToolTimelineItem(
@@ -42,8 +43,141 @@ def _item(
         arguments=arguments,
         status="completed",
         output=output,
+        error=error,
         details=details,
     )
+
+
+def test_tool_entry_exposes_structured_arguments_output_and_exit_code() -> None:
+    item = _item(
+        "run_command",
+        {
+            "command": "ls -la",
+            "description": "List workspace files",
+        },
+        output="file.txt",
+        error=None,
+        details={"kind": "command", "mode": "foreground", "exitCode": 0},
+    )
+
+    tool = _tool_entry(item, waiting_for_approval=False)["tool"]
+
+    assert tool["arguments"] == {
+        "command": "ls -la",
+        "description": "List workspace files",
+    }
+    assert tool["output"] == "file.txt"
+    assert tool["error"] is None
+    assert tool["exitCode"] == 0
+    assert tool["mode"] == "foreground"
+    assert "writeMeta" not in tool
+    assert tool["detail"]["mode"] == "foreground"
+    assert tool["detail"]["exitCode"] == 0
+
+
+def test_failed_tool_entry_exposes_error_and_nonzero_exit_code() -> None:
+    item = _item(
+        "run_command",
+        {"command": "exit 2"},
+        output="boom",
+        error="boom",
+        details={"kind": "command", "mode": "foreground", "exitCode": 2},
+    )
+
+    tool = _tool_entry(item, waiting_for_approval=False)["tool"]
+
+    assert tool["output"] == "boom"
+    assert tool["error"] == "boom"
+    assert tool["exitCode"] == 2
+    assert sum("boom" in line for line in tool["details"]) == 1
+    assert "error" not in tool["detail"]
+
+
+def test_command_metadata_covers_timeout_cancel_and_truncation() -> None:
+    timed_out = _tool_entry(
+        _item(
+            "run_command",
+            {"command": "sleep 5", "description": "Wait"},
+            output="exit_code: None\ntimed_out: true\ncancelled: false",
+            details={
+                "kind": "command",
+                "mode": "foreground",
+                "exitCode": None,
+                "timedOut": True,
+                "cancelled": False,
+                "truncated": True,
+            },
+        ),
+        waiting_for_approval=False,
+    )["tool"]
+    assert timed_out["status"] == "Completed"
+    assert timed_out["mode"] == "foreground"
+    assert timed_out["timedOut"] is True
+    assert timed_out["truncated"] is True
+    assert "cancelled" not in timed_out
+    assert "exitCode" not in timed_out
+    assert timed_out["detail"]["mode"] == "foreground"
+    assert timed_out["detail"]["timedOut"] is True
+    assert timed_out["detail"]["truncated"] is True
+    assert "cancelled" not in timed_out["detail"]
+    assert "exitCode" not in timed_out["detail"]
+
+    cancelled = _tool_entry(
+        _item(
+            "run_command",
+            {"command": "sleep 30"},
+            output="exit_code: None\ntimed_out: false\ncancelled: true",
+            details={
+                "kind": "command",
+                "mode": "foreground",
+                "exitCode": None,
+                "timedOut": False,
+                "cancelled": True,
+                "truncated": False,
+            },
+        ),
+        waiting_for_approval=False,
+    )["tool"]
+    assert cancelled["cancelled"] is True
+    assert cancelled["detail"]["cancelled"] is True
+    assert "timedOut" not in cancelled
+    assert "truncated" not in cancelled
+
+
+def test_write_tool_entry_exposes_write_meta() -> None:
+    item = _item(
+        "write_file",
+        {"path": "a.py", "content": "line1\nnew\n"},
+        output="Wrote 11 bytes to a.py",
+        details={
+            "kind": "write",
+            "previousContent": "line1\nold\n",
+            "previousExists": True,
+            "previousTruncated": False,
+        },
+    )
+
+    tool = _tool_entry(item, waiting_for_approval=False)["tool"]
+
+    assert tool["writeMeta"] == {
+        "previousContent": "line1\nold\n",
+        "previousExists": True,
+        "previousTruncated": False,
+    }
+
+
+def test_approval_entry_exposes_call_id() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        approval = _approval_payload(
+            "edit_file",
+            {"path": "a.py"},
+            FilesystemWriteEffect(operation="edit", path=root / "a.py"),
+            root,
+        )
+
+    assert approval["id"] == "approval-1"
+    assert approval["callId"] == "call-1"
 
 
 def test_mcp_management_targets_show_operation() -> None:
@@ -173,7 +307,8 @@ def test_approval_allow_always_metadata() -> None:
             ),
             root,
         )
-        assert "allowAlways" not in destructive
+        assert destructive["allowAlways"]["kind"] == "command"
+        assert "Remove-Item" in destructive["allowAlways"]["label"]
 
         shell = _approval_payload(
             "run_command",
@@ -187,6 +322,19 @@ def test_approval_allow_always_metadata() -> None:
         )
         assert shell["allowAlways"]["kind"] == "command"
         assert "2 commands" in shell["allowAlways"]["label"]
+
+        exact = _approval_payload(
+            "run_command",
+            {"command": "npm test > test.log"},
+            ProcessExecEffect(
+                command="npm test > test.log",
+                cwd=root,
+                classification="normal",
+            ),
+            root,
+        )
+        assert exact["allowAlways"]["kind"] == "command"
+        assert "this command" in exact["allowAlways"]["label"]
 
 
 def test_edit_tool_entry_has_diff_detail() -> None:
@@ -282,11 +430,15 @@ def test_run_tool_entry_has_background_detail() -> None:
         },
     )
 
-    detail = _tool_entry(
+    tool = _tool_entry(
         item,
         waiting_for_approval=False,
-    )["tool"]["detail"]
+    )["tool"]
 
+    assert tool["mode"] == "background"
+    assert tool["taskId"] == "task-1"
+    assert tool["logPath"] == "/ws/.agents/background/task-1.log"
+    detail = tool["detail"]
     assert detail["kind"] == "io"
     assert detail["mode"] == "background"
     assert detail["taskId"] == "task-1"
@@ -453,3 +605,28 @@ def test_mutation_tools_attach_ui_details() -> None:
         )
         assert isinstance(result, ToolExecution)
         assert result.details["startLine"] == 2
+
+
+def test_memory_tool_targets_include_scope_defaults() -> None:
+    listed_global = _tool_entry(
+        _item("memory_list", {"scope": "global"}, output='{"ok":true,"memories":[]}'),
+        waiting_for_approval=False,
+    )
+    assert listed_global["tool"]["target"] == "global memories"
+
+    listed_default = _tool_entry(
+        _item("memory_list", {}, output='{"ok":true,"memories":[]}'),
+        waiting_for_approval=False,
+    )
+    assert listed_default["tool"]["target"] == "memory inventory"
+
+    written_default = _tool_entry(
+        _item(
+            "memory_write",
+            {"name": "style"},
+            output='{"ok":true,"scope":"workspace","name":"style"}',
+        ),
+        waiting_for_approval=False,
+    )
+    assert written_default["tool"]["target"] == "workspace:style"
+    assert written_default["tool"]["action"] == "Memory"

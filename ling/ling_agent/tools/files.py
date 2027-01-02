@@ -78,8 +78,13 @@ def create_file_tools(
                 name="read_file",
                 description=(
                     "Read a UTF-8 text file. Prefer workspace-relative paths; "
-                    "absolute paths are allowed inside the workspace or "
-                    "bundled skill directories."
+                    "absolute paths are allowed inside the workspace, bundled "
+                    "skill directories, and the Orca chat scratch directory. "
+                    "Output is bounded; if it is "
+                    "truncated, narrow the range instead of assuming unseen "
+                    "content. Use extract_document_text for PDF, DOCX, or "
+                    "PPTX files instead of reading binary files. Files must "
+                    "be read before they can be edited."
                 ),
                 parameters={
                     "type": "object",
@@ -123,7 +128,7 @@ def create_mutation_tools(
     ) -> ToolExecution:
         path = _string_arg(call, "path")
         content = _string_arg(call, "content")
-        resolved = workspace.resolve(path)
+        resolved = workspace.resolve_write(path)
         if file_reads is not None and resolved.exists():
             issue = file_reads.check_editable(resolved, label=path)
             if issue is not None:
@@ -149,7 +154,7 @@ def create_mutation_tools(
         path = _string_arg(call, "path")
         old_text = _string_arg(call, "old_text")
         new_text = _string_arg(call, "new_text")
-        resolved = workspace.resolve(path)
+        resolved = workspace.resolve_write(path)
         if file_reads is not None:
             issue = file_reads.check_editable(resolved, label=path)
             if issue is not None:
@@ -168,9 +173,12 @@ def create_mutation_tools(
             definition=Tool(
                 name="write_file",
                 description=(
-                    "Create or replace a UTF-8 text file inside the workspace. "
-                    "Replacing an existing file requires reading it first. "
-                    "Requires approval."
+                    "Create or replace a UTF-8 text file inside the workspace "
+                    "or an allowed external directory such as the Orca chat "
+                    "scratch directory. Replacing an existing file requires "
+                    "reading it first; "
+                    "use edit_file for a single exact replacement. May require "
+                    "approval."
                 ),
                 parameters={
                     "type": "object",
@@ -188,8 +196,11 @@ def create_mutation_tools(
             definition=Tool(
                 name="edit_file",
                 description=(
-                    "Replace one exact text occurrence in a workspace file. "
-                    "The file must be read first. Requires approval."
+                    "Replace one exact occurrence of old_text in a workspace "
+                    "file or an allowed external file such as an Orca chat "
+                    "visual. The file must be read first; old_text must match "
+                    "exactly. Prefer focused edits that preserve existing "
+                    "style and avoid unrelated refactors. May require approval."
                 ),
                 parameters={
                     "type": "object",
@@ -212,7 +223,7 @@ def _previous_content(
     path: str,
 ) -> tuple[str | None, bool]:
     try:
-        resolved = workspace.resolve(path)
+        resolved = workspace.resolve_write(path)
         if not resolved.is_file():
             return None, False
         if resolved.stat().st_size > MAX_DETAIL_FILE_BYTES:
@@ -228,7 +239,7 @@ def _find_start_line(
     old_text: str,
 ) -> int | None:
     try:
-        resolved = workspace.resolve(path)
+        resolved = workspace.resolve_write(path)
         if not resolved.is_file():
             return None
         text = resolved.read_text(encoding="utf-8")

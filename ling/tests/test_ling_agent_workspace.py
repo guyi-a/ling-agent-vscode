@@ -75,13 +75,16 @@ def test_workspace_read_list_glob_and_grep() -> None:
             raise AssertionError("Expected missing file error")
 
 
-def test_workspace_maps_legacy_ling_paths_to_agents() -> None:
+def test_workspace_does_not_redirect_legacy_ling_paths() -> None:
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         _write(root, ".agents/spills/session/tool.txt", "kept\n")
         workspace = Workspace(root)
 
         assert workspace.resolve(".ling/spills/session/tool.txt") == (
+            root / ".ling" / "spills" / "session" / "tool.txt"
+        ).resolve()
+        assert workspace.resolve(".agents/spills/session/tool.txt") == (
             root / ".agents" / "spills" / "session" / "tool.txt"
         ).resolve()
 

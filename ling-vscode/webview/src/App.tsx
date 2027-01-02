@@ -753,13 +753,11 @@ export function App() {
         "manual",
         "accept-write",
         "auto",
-        "plan",
       ];
       const labels: Record<ApprovalMode, string> = {
         manual: "Manual",
         "accept-write": "Edit automatically",
         auto: "Auto",
-        plan: "Plan",
       };
       const index = order.indexOf(mode);
       const next = order[(index + 1) % order.length];

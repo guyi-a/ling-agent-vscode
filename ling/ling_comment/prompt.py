@@ -13,6 +13,7 @@ BASE_SYSTEM_PROMPT = """You write API documentation comments for source code.
 
 Rules:
 - Return only the comment text, with no explanation and no Markdown fences.
+- Keep the comment concise and accurate; do not pad or repeat obvious code.
 - {format_rule}
 - Document every parameter except self, cls, and this.
 - Match the language of existing comments in the code. If there are none,

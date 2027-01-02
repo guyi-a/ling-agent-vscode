@@ -75,6 +75,8 @@ class Workspace:
         self,
         root: str | Path,
         config: HarnessConfig | None = None,
+        *,
+        extra_write_roots: Sequence[str | Path] = (),
     ) -> None:
         resolved = Path(root).resolve()
         if not resolved.exists():
@@ -84,6 +86,10 @@ class Workspace:
 
         self._root = resolved
         self._config = config or HarnessConfig()
+        self._extra_write_roots = tuple(
+            Path(item).expanduser().resolve()
+            for item in extra_write_roots
+        )
 
     @property
     def root(self) -> Path:
@@ -93,12 +99,12 @@ class Workspace:
     def config(self) -> HarnessConfig:
         return self._config
 
+    @property
+    def extra_write_roots(self) -> tuple[Path, ...]:
+        return self._extra_write_roots
+
     def resolve(self, path: str | Path) -> Path:
         raw_path = str(path).replace("\\", "/")
-        if raw_path == ".ling":
-            raw_path = ".agents"
-        elif raw_path.startswith(".ling/"):
-            raw_path = ".agents/" + raw_path[len(".ling/") :]
         user_path = Path(raw_path)
         if user_path.is_absolute():
             raise WorkspacePathError(f"Absolute paths are not allowed: {path}")
@@ -111,6 +117,21 @@ class Workspace:
                 f"Path escapes workspace: {path}"
             ) from None
         return candidate
+
+    def resolve_write(self, path: str | Path) -> Path:
+        """Resolve a mutation target inside the workspace or an extra root."""
+        raw_path = str(path).replace("\\", "/")
+        user_path = Path(raw_path)
+        if not user_path.is_absolute():
+            return self.resolve(path)
+
+        candidate = user_path.expanduser().resolve()
+        if any(
+            _is_relative_to(candidate, root)
+            for root in self._extra_write_roots
+        ):
+            return candidate
+        raise WorkspacePathError(f"Absolute paths are not allowed: {path}")
 
     def read_text(
         self,
@@ -326,7 +347,7 @@ class Workspace:
         return matches
 
     def write_text(self, path: str | Path, content: str) -> str:
-        resolved = self.resolve(path)
+        resolved = self.resolve_write(path)
         if resolved.exists() and resolved.is_dir():
             raise WorkspaceFileError(f"Path is a directory: {path}")
 
@@ -351,7 +372,7 @@ class Workspace:
         if count < 1:
             raise ValueError("count must be at least 1")
 
-        resolved = self.resolve(path)
+        resolved = self.resolve_write(path)
         if not resolved.exists():
             raise WorkspaceFileError(f"File does not exist: {path}")
         if not resolved.is_file():
@@ -445,7 +466,10 @@ class Workspace:
 
     def _relative(self, path: Path) -> str:
         resolved = path.resolve()
-        return resolved.relative_to(self._root).as_posix()
+        try:
+            return resolved.relative_to(self._root).as_posix()
+        except ValueError:
+            return resolved.as_posix()
 
 
 def _is_relative_to(path: Path, root: Path) -> bool:

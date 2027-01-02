@@ -17,21 +17,22 @@ from ling_agent.local_settings import (
 )
 
 
-def test_command_allow_pattern_uses_first_token() -> None:
-    assert command_allow_pattern("npm install") == "npm:*"
-    assert command_allow_pattern("git status") == "git:*"
+def test_command_allow_pattern_uses_command_prefix() -> None:
+    assert command_allow_pattern("npm install") == "npm install:*"
+    assert command_allow_pattern("git status") == "git status:*"
+    assert command_allow_pattern("go test ./...") == "go test:*"
+    assert command_allow_pattern("ls -la") == "ls:*"
     assert (
         command_allow_pattern(
             '"C:\\Program Files\\nodejs\\npm.cmd" install'
         )
-        == "C:\\Program Files\\nodejs\\npm.cmd:*"
+        == '"C:\\Program Files\\nodejs\\npm.cmd" install:*'
     )
     assert command_allow_pattern("npm install && rm -rf build") is None
-    assert command_allow_pattern("npm install | tee log") is None
-    assert command_allow_pattern("FOO=1 npm install") is None
+    assert command_allow_pattern("FOO=1 npm install") == "FOO=1 npm install"
 
 
-def test_compound_commands_split_and_build_rules() -> None:
+def test_compound_commands_split_and_generate_one_rule_each() -> None:
     assert split_compound_command("git status && npm test") == [
         "git status",
         "npm test",
@@ -39,21 +40,31 @@ def test_compound_commands_split_and_build_rules() -> None:
     assert split_compound_command(
         'echo "a && b" && npm test'
     ) == ['echo "a && b"', "npm test"]
-    assert command_allow_patterns(
-        "git status && npm test"
-    ) == ["git:*", "npm:*"]
-    assert command_allow_patterns(
-        'echo "a && b" && npm test'
-    ) == ["echo:*", "npm:*"]
-    assert command_allow_patterns("npm install &&") is None
-    assert command_allow_patterns("npm install > log.txt") is None
-    assert command_allow_patterns("echo $(whoami)") is None
+    assert command_allow_patterns("git status && npm test") == [
+        "git status:*",
+        "npm test:*",
+    ]
+    assert command_allow_patterns("npm install && rm -rf build") == [
+        "npm install:*",
+        "rm:*",
+    ]
+    assert command_allow_patterns('echo "a && b" && npm test') == [
+        'echo "a && b":*',
+        "npm test:*",
+    ]
+    assert command_allow_patterns("npm install &&") == ["npm install &&"]
+    assert command_allow_patterns("npm install > log.txt") == [
+        "npm install > log.txt"
+    ]
+    assert command_allow_patterns("echo $(whoami)") == [
+        "echo $(whoami)"
+    ]
     assert command_allow_patterns(
         "a && b && c && d && e && f"
-    ) is None
+    ) == ["a && b && c && d && e && f"]
 
 
-def test_quoted_command_token_matches_stored_rule() -> None:
+def test_quoted_and_exact_command_rules() -> None:
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         store = LocalSettingsStore(root)
@@ -62,7 +73,7 @@ def test_quoted_command_token_matches_stored_rule() -> None:
             '+ (Get-Date -Format "HH:mm:ss")'
         )
         patterns = command_allow_patterns(command)
-        assert patterns == ["Start-Sleep:*", "slept 20s, now:*"]
+        assert patterns == [command]
 
         store.allow_commands(patterns)
         assert store.allows_command(command)
@@ -70,6 +81,9 @@ def test_quoted_command_token_matches_stored_rule() -> None:
         quoted = '"C:\\Program Files\\nodejs\\npm.cmd" install'
         store.allow_commands(command_allow_patterns(quoted) or [])
         assert store.allows_command(quoted)
+        assert not store.allows_command(
+            '"C:\\Program Files\\nodejs\\npm.cmd" publish'
+        )
 
 
 def test_allow_rules_match_exact_and_prefix() -> None:
@@ -77,6 +91,7 @@ def test_allow_rules_match_exact_and_prefix() -> None:
         root = Path(temp)
         store = LocalSettingsStore(root)
         assert not store.allows_command("npm install")
+        assert not (root / SETTINGS_RELATIVE_PATH).exists()
 
         store.allow_command("git status")
         store.allow_command("npm:*")
@@ -90,12 +105,17 @@ def test_allow_rules_match_exact_and_prefix() -> None:
         assert not store.allows_command("npm-not-really")
         assert not store.allows_command("npm install && echo done")
 
+        store.allow_command("npm install:*")
+        assert store.allows_command("npm install --save-dev")
+        assert store.allows_command("npm publish")
+
         document = json.loads(
             (root / SETTINGS_RELATIVE_PATH).read_text(encoding="utf-8")
         )
         assert document["permissions"]["allowCommands"] == [
             "git status",
             "npm:*",
+            "npm install:*",
         ]
 
 
@@ -108,6 +128,45 @@ def test_compound_requires_every_subcommand_allowed() -> None:
         assert store.allows_command("git status && npm test")
         assert not store.allows_command("git status && pnpm test")
         assert not store.allows_command("git status && npm test > log")
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        store = LocalSettingsStore(root)
+        store.allow_commands(["npm:*"])
+        assert store.allows_command("npm install --save-dev")
+        assert store.allows_command("npm publish")
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        store = LocalSettingsStore(root)
+        store.allow_commands(["git status:*", "npm test:*"])
+        assert store.allows_command("git status && npm test")
+        assert store.allows_command("npm test -- --watch && git status")
+        assert not store.allows_command("git status && npm install")
+
+
+def test_prefix_rule_can_be_narrower_than_the_executable() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        store = LocalSettingsStore(root)
+        store.allow_command("npm install:*")
+
+        assert store.allows_command("npm install")
+        assert store.allows_command("npm install --save-dev")
+        assert not store.allows_command("npm publish")
+        assert not store.allows_command("pnpm install")
+
+
+def test_complex_command_exact_rule_matches_only_same_command() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        store = LocalSettingsStore(root)
+        command = "npm test > test.log"
+        rule = command_allow_patterns(command)
+        assert rule == [command]
+        store.allow_commands(rule or [])
+        assert store.allows_command(command)
+        assert not store.allows_command("npm test > other.log")
 
 
 def test_allow_rule_write_preserves_other_settings() -> None:

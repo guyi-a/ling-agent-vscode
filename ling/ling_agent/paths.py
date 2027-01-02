@@ -44,7 +44,20 @@ def default_mcp_config_path() -> Path:
     override = os.environ.get("LING_MCP_CONFIG", "").strip()
     if override:
         return Path(override).expanduser()
+    return Path.home() / ".agents" / "mcp.json"
+
+
+def legacy_mcp_config_path() -> Path:
+    """Pre-shared-location MCP config path, kept for read-only fallback."""
     return default_config_root() / "mcp.json"
+
+
+def workspace_mcp_config_path(workspace_root: str | Path) -> Path:
+    return (
+        Path(workspace_root).expanduser().resolve()
+        / ".agents"
+        / "mcp.json"
+    )
 
 
 def default_mcp_state_root() -> Path:
@@ -59,4 +72,6 @@ __all__ = [
     "default_mcp_config_path",
     "default_mcp_state_root",
     "default_state_root",
+    "legacy_mcp_config_path",
+    "workspace_mcp_config_path",
 ]

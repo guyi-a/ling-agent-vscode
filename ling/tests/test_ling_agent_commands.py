@@ -253,9 +253,46 @@ def test_allowed_command_runs_in_workspace() -> None:
         assert "exit_code: 0" in output
 
 
+async def _tool_output_sink_streams() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        chunks: list[tuple[str, str, str]] = []
+
+        async def sink(call_id: str, stream: str, text: str) -> None:
+            chunks.append((call_id, stream, text))
+
+        workspace = Workspace(root, HarnessConfig())
+        registry = ToolRegistry(
+            create_command_tools(workspace, output_sink=sink)
+        )
+        result = await registry.execute(
+            ToolCall(
+                id="call_stream",
+                name="run_command",
+                arguments={
+                    "command": _command(
+                        'Write-Output "streamed"',
+                        "printf streamed",
+                    )
+                },
+            ),
+            context=ToolContext(step=1),
+        )
+        assert not result.is_error
+        assert "streamed" in result.content[0].text
+        assert chunks
+        assert all(call_id == "call_stream" for call_id, _, _ in chunks)
+        assert "streamed" in "".join(text for _, _, text in chunks)
+
+
+def test_tool_output_sink_receives_command_chunks() -> None:
+    asyncio.run(_tool_output_sink_streams())
+
+
 if __name__ == "__main__":
     test_command_process_contracts()
     test_output_truncation()
     test_command_approval_denies_before_spawn()
     test_allowed_command_runs_in_workspace()
+    test_tool_output_sink_receives_command_chunks()
     print("all ling_agent command tests passed")

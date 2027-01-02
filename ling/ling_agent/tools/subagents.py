@@ -100,14 +100,17 @@ def create_subagent_tools(
             definition=Tool(
                 name="spawn_subagent",
                 description=(
-                    "Delegate a focused, read-only codebase research task to "
-                    "an isolated explore agent. Use when the research would "
-                    "require reading many files and the intermediate output "
-                    "would clutter the main conversation. The prompt must be "
-                    "self-contained. Set run_in_background=true for research "
-                    "that can run in parallel; the user is notified when it "
-                    "finishes. Do not use it for edits, commands, or user "
-                    "decisions; read critical files yourself before editing."
+                    "Delegate focused, read-only codebase research to an "
+                    "isolated explore agent. Use only when research would "
+                    "require reading many files and raw intermediate output "
+                    "would clutter the main conversation; do not delegate "
+                    "when you already know which file to read or when the "
+                    "task needs edits, commands, or user decisions. The "
+                    "prompt must be self-contained with the goal, relevant "
+                    "paths, and what the summary must answer. Set "
+                    "run_in_background=true for parallel research; the user "
+                    "is notified when it finishes. The agent cannot edit, "
+                    "run commands, or ask the user."
                 ),
                 parameters={
                     "type": "object",

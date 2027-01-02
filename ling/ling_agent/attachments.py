@@ -56,6 +56,9 @@ class UserAttachment:
     kind: AttachmentKind = "image"
 
     def __post_init__(self) -> None:
+        # Legacy session metadata may still carry the old .ling prefix.
+        # Normalize only for reading; new attachments are always saved under
+        # .agents/attachments.
         if self.relative_path.startswith(".ling/attachments/"):
             object.__setattr__(
                 self,

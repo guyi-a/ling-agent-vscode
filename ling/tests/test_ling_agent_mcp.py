@@ -13,6 +13,7 @@ from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.auth import OAuthClientMetadata, OAuthToken
 import httpx
@@ -23,7 +24,10 @@ from starlette.routing import Route
 import uvicorn
 
 from ling_ai.types import ToolCall
-from ling_agent.mcp import McpManager, load_mcp_config
+from ling_agent import paths
+from ling_agent.mcp import McpConfigStore, McpManager, load_mcp_config
+import ling_agent.mcp.config as mcp_config_module
+from ling_agent.mcp import load_effective_mcp_config, workspace_mcp_enabled
 from ling_agent.mcp.auth import (
     McpTokenStore,
     OAuthLoopback,
@@ -94,7 +98,7 @@ def test_mcp_config_parses_stdio_and_http() -> None:
         assert config.issues[0].name == "broken"
 
 
-def test_mcp_paths_are_user_level_and_ignore_project_config() -> None:
+def test_mcp_paths_are_user_level_and_ignore_untrusted_project_config() -> None:
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         config_path = (root / "config" / "mcp.json").resolve()
@@ -133,6 +137,320 @@ def test_mcp_paths_are_user_level_and_ignore_project_config() -> None:
             finally:
                 asyncio.run(first.close())
                 asyncio.run(second.close())
+
+
+def _write_mcp_config(path: Path, servers: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"mcpServers": servers}),
+        encoding="utf-8",
+    )
+
+
+def test_legacy_mcp_config_migrates_to_shared_agents_path() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        workspace = home / "workspace"
+        workspace.mkdir()
+        legacy = (
+            home
+            / "Library"
+            / "Application Support"
+            / "Ling"
+            / "mcp.json"
+        )
+        _write_mcp_config(
+            legacy,
+            {"legacy": {"url": "https://example.com/mcp"}},
+        )
+        with (
+            patch.object(paths.sys, "platform", "darwin"),
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": temp,
+                    "LING_MCP_CONFIG": "",
+                    "LING_WORKSPACE_MCP": "",
+                },
+            ),
+        ):
+            config = load_effective_mcp_config(workspace)
+
+            canonical = home / ".agents" / "mcp.json"
+            assert canonical.is_file()
+            assert legacy.is_file()
+            assert config.path == canonical.resolve()
+            assert [server.name for server in config.servers] == ["legacy"]
+            assert (canonical.stat().st_mode & 0o777) == 0o600
+
+
+def test_existing_shared_mcp_config_wins_over_legacy() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        workspace = home / "workspace"
+        workspace.mkdir()
+        legacy = (
+            home
+            / "Library"
+            / "Application Support"
+            / "Ling"
+            / "mcp.json"
+        )
+        _write_mcp_config(
+            legacy,
+            {"legacy": {"url": "https://legacy.example.com/mcp"}},
+        )
+        canonical = home / ".agents" / "mcp.json"
+        _write_mcp_config(
+            canonical,
+            {"shared": {"url": "https://shared.example.com/mcp"}},
+        )
+        with (
+            patch.object(paths.sys, "platform", "darwin"),
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": temp,
+                    "LING_MCP_CONFIG": "",
+                    "LING_WORKSPACE_MCP": "",
+                },
+            ),
+        ):
+            config = load_effective_mcp_config(workspace)
+
+            assert config.path == canonical.resolve()
+            assert [server.name for server in config.servers] == ["shared"]
+            assert "legacy" in legacy.read_text(encoding="utf-8")
+
+
+def test_legacy_mcp_migration_failure_falls_back_read_only() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        workspace = home / "workspace"
+        workspace.mkdir()
+        legacy = (
+            home
+            / "Library"
+            / "Application Support"
+            / "Ling"
+            / "mcp.json"
+        )
+        _write_mcp_config(
+            legacy,
+            {"legacy": {"url": "https://example.com/mcp"}},
+        )
+        with (
+            patch.object(paths.sys, "platform", "darwin"),
+            patch.object(
+                mcp_config_module,
+                "_copy_private_file",
+                side_effect=OSError("permission denied"),
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": temp,
+                    "LING_MCP_CONFIG": "",
+                    "LING_WORKSPACE_MCP": "",
+                },
+            ),
+        ):
+            config = load_effective_mcp_config(workspace)
+
+            assert [server.name for server in config.servers] == ["legacy"]
+            assert config.path == (home / ".agents" / "mcp.json").resolve()
+            assert any(
+                "Unable to migrate legacy MCP config" in issue.message
+                for issue in config.issues
+            )
+            assert not (home / ".agents" / "mcp.json").exists()
+
+
+def test_workspace_mcp_config_is_opt_in_and_merges_with_global() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = Path(temp) / "workspace"
+        workspace.mkdir()
+        global_config = Path(temp) / "global-mcp.json"
+        _write_mcp_config(
+            global_config,
+            {
+                "shared": {"url": "https://global.example.com/mcp"},
+                "global-only": {"url": "https://global-only.example.com/mcp"},
+            },
+        )
+        workspace_config = workspace / ".agents" / "mcp.json"
+        _write_mcp_config(
+            workspace_config,
+            {
+                "shared": {"url": "https://workspace.example.com/mcp"},
+                "workspace-only": {
+                    "url": "https://workspace-only.example.com/mcp"
+                },
+            },
+        )
+        env = {
+            "LING_MCP_CONFIG": str(global_config),
+            "LING_WORKSPACE_MCP": "",
+        }
+        with patch.dict(os.environ, env):
+            untrusted = load_effective_mcp_config(workspace)
+            assert [server.name for server in untrusted.servers] == [
+                "global-only",
+                "shared",
+            ]
+            assert untrusted.get("shared").url == "https://global.example.com/mcp"
+            assert untrusted.workspace_path is None
+            assert workspace_mcp_enabled(workspace) is False
+
+            settings_path = workspace / ".agents" / "settings.local.json"
+            settings_path.write_text(
+                json.dumps({"mcp": {"workspaceConfig": True}}),
+                encoding="utf-8",
+            )
+            trusted = load_effective_mcp_config(workspace)
+            assert [server.name for server in trusted.servers] == [
+                "global-only",
+                "shared",
+                "workspace-only",
+            ]
+            shared = trusted.get("shared")
+            assert shared is not None
+            assert shared.url == "https://workspace.example.com/mcp"
+            assert shared.source == "workspace"
+            assert trusted.workspace_path == workspace_config.resolve()
+            assert workspace_mcp_enabled(workspace) is True
+
+            with patch.dict(os.environ, {"LING_WORKSPACE_MCP": "0"}):
+                disabled = load_effective_mcp_config(workspace)
+                assert disabled.get("shared").source == "global"
+                assert disabled.get("workspace-only") is None
+
+        with patch.dict(
+            os.environ,
+            {
+                "LING_MCP_CONFIG": str(global_config),
+                "LING_WORKSPACE_MCP": "1",
+            },
+        ):
+            env_trusted = load_effective_mcp_config(workspace)
+            assert env_trusted.get("workspace-only") is not None
+
+
+def test_workspace_mcp_config_errors_do_not_break_global_servers() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = Path(temp) / "workspace"
+        workspace.mkdir()
+        global_config = Path(temp) / "global-mcp.json"
+        _write_mcp_config(
+            global_config,
+            {"global": {"url": "https://example.com/mcp"}},
+        )
+        workspace_config = workspace / ".agents" / "mcp.json"
+        workspace_config.parent.mkdir(parents=True)
+        workspace_config.write_text("{not json", encoding="utf-8")
+        with patch.dict(
+            os.environ,
+            {
+                "LING_MCP_CONFIG": str(global_config),
+                "LING_WORKSPACE_MCP": "1",
+            },
+        ):
+            config = load_effective_mcp_config(workspace)
+
+        assert [server.name for server in config.servers] == ["global"]
+        assert any(
+            "Workspace MCP config:" in issue.message
+            for issue in config.issues
+        )
+
+
+def test_manager_rejects_mutating_workspace_defined_mcp_server() -> None:
+    async def run() -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Path(temp) / "workspace"
+            workspace.mkdir()
+            global_config = Path(temp) / "global-mcp.json"
+            _write_mcp_config(global_config, {})
+            workspace_config = workspace / ".agents" / "mcp.json"
+            _write_mcp_config(
+                workspace_config,
+                {"workspace-only": {"url": "https://example.com/mcp"}},
+            )
+            (workspace / ".agents" / "settings.local.json").write_text(
+                json.dumps({"mcp": {"workspaceConfig": True}}),
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    "LING_MCP_CONFIG": str(global_config),
+                    "LING_MCP_STATE_ROOT": str(Path(temp) / "state"),
+                },
+            ):
+                manager = McpManager(workspace)
+                try:
+                    status = await manager.status()
+                    assert status.workspace_config_path == str(
+                        workspace_config.resolve()
+                    )
+                    assert [server.name for server in status.servers] == [
+                        "workspace-only"
+                    ]
+                    with pytest.raises(ValueError, match="workspace"):
+                        await manager.set_enabled("workspace-only", False)
+                    with pytest.raises(ValueError, match="workspace"):
+                        await manager.remove_server("workspace-only")
+                    with pytest.raises(ValueError, match="workspace"):
+                        await manager.add_server(
+                            McpServerConfig(
+                                name="workspace-only",
+                                kind="http",
+                                url="https://example.com/mcp",
+                            )
+                        )
+                finally:
+                    await manager.close()
+
+    asyncio.run(run())
+
+
+def test_mcp_config_store_migrates_legacy_before_writing() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        workspace = home / "workspace"
+        workspace.mkdir()
+        legacy = (
+            home
+            / "Library"
+            / "Application Support"
+            / "Ling"
+            / "mcp.json"
+        )
+        _write_mcp_config(
+            legacy,
+            {"legacy": {"url": "https://example.com/mcp"}},
+        )
+        with (
+            patch.object(paths.sys, "platform", "darwin"),
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": temp,
+                    "LING_MCP_CONFIG": "",
+                    "LING_WORKSPACE_MCP": "",
+                },
+            ),
+        ):
+            store = McpConfigStore(workspace)
+            ensured = store.ensure_file()
+            config = store.load()
+
+        canonical = home / ".agents" / "mcp.json"
+        assert ensured == canonical.resolve()
+        assert canonical.is_file()
+        assert legacy.is_file()
+        assert [server.name for server in config.servers] == ["legacy"]
+        assert config.path == canonical.resolve()
 
 
 def test_mcp_tool_names_are_ascii_bounded_and_unique() -> None:
@@ -643,6 +961,11 @@ def test_mcp_streamable_http_round_trip() -> None:
 
 if __name__ == "__main__":
     test_mcp_config_parses_stdio_and_http()
+    test_legacy_mcp_config_migrates_to_shared_agents_path()
+    test_existing_shared_mcp_config_wins_over_legacy()
+    test_legacy_mcp_migration_failure_falls_back_read_only()
+    test_workspace_mcp_config_is_opt_in_and_merges_with_global()
+    test_workspace_mcp_config_errors_do_not_break_global_servers()
     test_mcp_tool_names_are_ascii_bounded_and_unique()
     test_mcp_credentials_are_encrypted()
     test_mcp_oauth_server_requires_explicit_authorization()

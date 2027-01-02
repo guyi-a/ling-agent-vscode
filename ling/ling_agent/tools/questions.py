@@ -35,9 +35,10 @@ def create_question_tools(
                 {
                     "cancelled": True,
                     "message": (
-                        "The user did not answer. Proceed with a sensible "
-                        "default, choose an alternative, or stop this branch; "
-                        "do not repeat the same question."
+                        "The user did not answer. Do not repeat the same "
+                        "question. Proceed with a sensible default and state "
+                        "the assumption, choose an alternative, or stop this "
+                        "branch if blocked."
                     ),
                 },
                 ensure_ascii=False,
@@ -56,8 +57,12 @@ def create_question_tools(
                 name="ask_user",
                 description=(
                     "Ask the user one or more multiple-choice questions and "
-                    "wait for the answer. Use this when a decision cannot be "
-                    "inferred from the workspace."
+                    "wait for the answer. Use only when blocked on a genuine "
+                    "product or preference decision that cannot be inferred "
+                    "from the workspace; do not ask for facts tools can "
+                    "discover or trivial confirmations. Provide a small set "
+                    "of concrete options. If the user does not answer, "
+                    "proceed with a sensible default and state the assumption."
                 ),
                 parameters={
                     "type": "object",

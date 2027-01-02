@@ -12,13 +12,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import IO, Literal
+from typing import IO, Callable, Literal
 
 from ling_core import ToolExecution
 
 from .subprocess_env import safe_subprocess_env
 
 ForegroundReason = Literal["exit", "timeout", "cancelled", "detached"]
+OutputCallback = Callable[[Literal["stdout", "stderr"], str], None]
 
 
 class CommandCallState(str, Enum):
@@ -64,6 +65,8 @@ class CommandResult:
                 sections.extend(["", "stdout (so far):", self.stdout])
             if self.stderr:
                 sections.extend(["", "stderr (so far):", self.stderr])
+            if self.truncated:
+                sections.extend(["", "[truncated]"])
             details = {
                 "kind": "command",
                 "mode": "background",
@@ -71,6 +74,7 @@ class CommandResult:
                 "logPath": self.log_path,
                 "status": "running",
                 "exitCode": None,
+                **({"truncated": True} if self.truncated else {}),
             }
             return ToolExecution(
                 output="\n".join(sections),
@@ -184,9 +188,9 @@ class CommandOutput:
         self._last_flush = time.monotonic()
         return True
 
-    def append(self, stream: Literal["stdout", "stderr"], text: str) -> None:
+    def append(self, stream: Literal["stdout", "stderr"], text: str) -> str:
         if not text:
-            return
+            return ""
         self._tail = (self._tail + text)[-self._tail_chars :]
         self._write_log(text)
         selected, dropped = self._budget.take(text)
@@ -196,6 +200,7 @@ class CommandOutput:
             else:
                 self._stderr.append(selected)
         self._truncated = self._truncated or dropped
+        return selected
 
     def _write_log(self, text: str) -> None:
         log = self._log_file
@@ -264,14 +269,24 @@ async def _read_stream(
     stream: asyncio.StreamReader,
     output: CommandOutput,
     name: Literal["stdout", "stderr"],
+    on_output: OutputCallback | None = None,
 ) -> None:
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def emit(text: str) -> None:
+        if not text or on_output is None:
+            return
+        try:
+            on_output(name, text)
+        except Exception:
+            pass
+
     while True:
         chunk = await stream.read(8192)
         if not chunk:
             break
-        output.append(name, decoder.decode(chunk))
-    output.append(name, decoder.decode(b"", final=True))
+        emit(output.append(name, decoder.decode(chunk)))
+    emit(output.append(name, decoder.decode(b"", final=True)))
 
 
 async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
@@ -327,12 +342,14 @@ class CommandHandle:
         stderr_task: asyncio.Task[None],
         started_at: int,
         task_id: str | None = None,
+        stdin_task: asyncio.Task[None] | None = None,
     ) -> None:
         self.process = process
         self.command = command
         self.output = output
         self.stdout_task = stdout_task
         self.stderr_task = stderr_task
+        self.stdin_task = stdin_task
         self.started_at = started_at
         self.task_id = task_id
         self._terminate_task: asyncio.Task[None] | None = None
@@ -421,6 +438,15 @@ class CommandHandle:
             with suppress(Exception):
                 task.result()
 
+    async def settle_stdin(self) -> None:
+        task = self.stdin_task
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+
     async def terminate(self) -> None:
         if self._terminate_task is None:
             self._terminate_task = asyncio.create_task(
@@ -471,10 +497,17 @@ async def start_command_process(
     max_log_chars: int = 20_000_000,
     task_id: str | None = None,
     log_path: str | None = None,
+    on_output: OutputCallback | None = None,
+    stdin_data: str | bytes | None = None,
 ) -> CommandHandle:
     if not command.strip():
         raise ValueError("command must not be empty")
 
+    stdin = (
+        asyncio.subprocess.PIPE
+        if stdin_data is not None
+        else asyncio.subprocess.DEVNULL
+    )
     if os.name == "nt":
         powershell = (
             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); "
@@ -493,7 +526,7 @@ async def start_command_process(
             *args,
             cwd=cwd,
             env=safe_subprocess_env(),
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=stdin,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             creationflags=creationflags,
@@ -505,7 +538,7 @@ async def start_command_process(
             command,
             cwd=cwd,
             env=safe_subprocess_env(),
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=stdin,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
@@ -513,6 +546,26 @@ async def start_command_process(
 
     assert process.stdout is not None
     assert process.stderr is not None
+    stdin_task: asyncio.Task[None] | None = None
+    if stdin_data is not None:
+        payload = (
+            stdin_data.encode("utf-8")
+            if isinstance(stdin_data, str)
+            else stdin_data
+        )
+
+        async def write_stdin() -> None:
+            assert process.stdin is not None
+            try:
+                process.stdin.write(payload)
+                await process.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                with suppress(OSError):
+                    process.stdin.close()
+
+        stdin_task = asyncio.create_task(write_stdin())
     output = CommandOutput(
         max_output_chars=max_output_chars,
         tail_chars=tail_chars,
@@ -521,10 +574,10 @@ async def start_command_process(
     if log_path is not None:
         output.open_log(log_path)
     stdout_task = asyncio.create_task(
-        _read_stream(process.stdout, output, "stdout")
+        _read_stream(process.stdout, output, "stdout", on_output)
     )
     stderr_task = asyncio.create_task(
-        _read_stream(process.stderr, output, "stderr")
+        _read_stream(process.stderr, output, "stderr", on_output)
     )
     return CommandHandle(
         process,
@@ -534,6 +587,7 @@ async def start_command_process(
         stderr_task=stderr_task,
         started_at=int(time.time() * 1000),
         task_id=task_id,
+        stdin_task=stdin_task,
     )
 
 
@@ -546,6 +600,8 @@ async def run_command_process(
     cancel_event: asyncio.Event | None = None,
     tail_chars: int = 8_000,
     max_log_chars: int = 20_000_000,
+    on_output: OutputCallback | None = None,
+    stdin_data: str | bytes | None = None,
 ) -> CommandResult:
     if not command.strip():
         raise ValueError("command must not be empty")
@@ -558,6 +614,8 @@ async def run_command_process(
         max_output_chars=max_output_chars,
         tail_chars=tail_chars,
         max_log_chars=max_log_chars,
+        on_output=on_output,
+        stdin_data=stdin_data,
     )
     try:
         outcome = await handle.wait_foreground(
@@ -567,9 +625,11 @@ async def run_command_process(
     except BaseException:
         await handle.terminate()
         await handle.drain_readers(timeout=5.0)
+        await handle.settle_stdin()
         handle.close_log(delete=True)
         raise
     await handle.drain_readers(timeout=5.0)
+    await handle.settle_stdin()
     handle.close_log(delete=True)
     return handle.foreground_result(outcome)
 
@@ -579,6 +639,7 @@ __all__ = [
     "CommandOutput",
     "CommandResult",
     "ForegroundOutcome",
+    "OutputCallback",
     "start_command_process",
     "run_command_process",
 ]

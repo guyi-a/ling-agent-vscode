@@ -12,6 +12,7 @@ import pytest
 from ling_agent.command_process import (
     CommandOutput,
     _read_stream,
+    run_command_process,
     start_command_process,
 )
 
@@ -171,3 +172,90 @@ def test_unicode_split_across_chunks() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+async def _streamed_failed_output(root: Path) -> None:
+    events: list[tuple[str, str]] = []
+    command = (
+        "Write-Error boom; exit 7"
+        if os.name == "nt"
+        else "printf boom >&2; exit 7"
+    )
+    result = await run_command_process(
+        command,
+        cwd=str(root),
+        timeout_seconds=5,
+        max_output_chars=1_000,
+        on_output=lambda stream, text: events.append((stream, text)),
+    )
+    assert result.exit_code == 7
+    assert result.to_tool_execution().is_error
+    assert "boom" in "".join(
+        text for stream, text in events if stream == "stderr"
+    )
+
+
+def test_streamed_failed_output_is_emitted_and_preserved() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        asyncio.run(_streamed_failed_output(Path(temp)))
+
+
+async def _streamed_output(root: Path) -> None:
+    events: list[tuple[str, str]] = []
+    command = (
+        "Write-Output one; Start-Sleep -Milliseconds 80; "
+        "Write-Output two; [Console]::Error.WriteLine('err')"
+        if os.name == "nt"
+        else "printf one; sleep 0.08; printf two; printf err >&2"
+    )
+    handle = await start_command_process(
+        command,
+        cwd=str(root),
+        max_output_chars=2_000,
+        on_output=lambda stream, text: events.append((stream, text)),
+    )
+    outcome = await handle.wait_foreground(timeout_seconds=10)
+    await handle.drain_readers(timeout=5.0)
+    handle.close_log(delete=True)
+    assert outcome.reason == "exit"
+    assert outcome.exit_code == 0
+    stdout = "".join(text for stream, text in events if stream == "stdout")
+    stderr = "".join(text for stream, text in events if stream == "stderr")
+    assert "one" in stdout and "two" in stdout
+    assert "err" in stderr
+    captured = handle.foreground_result(outcome)
+    assert captured.stdout == stdout
+    assert captured.stderr == stderr
+
+
+def test_streamed_output_events_match_terminal_output() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        asyncio.run(_streamed_output(Path(temp)))
+
+
+async def _streamed_output_respects_budget(root: Path) -> None:
+    events: list[tuple[str, str]] = []
+    command = (
+        "Write-Output ('x' * 100)"
+        if os.name == "nt"
+        else "printf '%0100d' 0"
+    )
+    handle = await start_command_process(
+        command,
+        cwd=str(root),
+        max_output_chars=32,
+        on_output=lambda stream, text: events.append((stream, text)),
+    )
+    outcome = await handle.wait_foreground(timeout_seconds=10)
+    await handle.drain_readers(timeout=5.0)
+    handle.close_log(delete=True)
+    streamed = "".join(text for _, text in events)
+    result = handle.foreground_result(outcome)
+    assert result.truncated is True
+    assert len(streamed) <= 32
+    assert streamed == result.stdout
+
+
+def test_streamed_output_respects_output_budget() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        asyncio.run(_streamed_output_respects_budget(Path(temp)))

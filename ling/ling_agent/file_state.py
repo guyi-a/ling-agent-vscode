@@ -85,7 +85,7 @@ def create_read_guard_hook(
         if not isinstance(raw_path, str) or not raw_path.strip():
             return None
         try:
-            resolved = workspace.resolve(raw_path)
+            resolved = workspace.resolve_write(raw_path)
         except WorkspaceError:
             return None
         if event.call.name == "write_file" and not resolved.exists():

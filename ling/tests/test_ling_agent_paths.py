@@ -37,10 +37,13 @@ def test_macos_paths_use_application_support() -> None:
                 application_support / "Ling"
             )
             assert paths.default_mcp_config_path() == (
+                home / ".agents" / "mcp.json"
+            )
+            assert paths.legacy_mcp_config_path() == (
                 application_support / "Ling" / "mcp.json"
             )
             assert memory.default_global_memory_root() == (
-                application_support / "Ling" / "memory"
+                home / ".agents" / "memory"
             )
 
 

@@ -841,8 +841,8 @@ def create_computer_tools(
                 name="computer_screenshot",
                 description=(
                     "Capture a PNG screenshot of one window and return "
-                    "the image. Read-only; no takeover approval. Use "
-                    "this when the UI Automation tree is shallow, "
+                    "the image. Read-only. Use this when the UI "
+                    "Automation tree is shallow, "
                     "empty, or visually ambiguous, or for custom-drawn "
                     "apps. Terminals, password managers, the lock "
                     "screen, and elevated windows are blocked. Call "
@@ -875,9 +875,7 @@ def create_computer_tools(
                     "foreground. Use this instead of PowerShell/"
                     "Add-Type window scripts. Works on minimized or "
                     "hidden windows and does not need a snapshot. "
-                    "Requires an approved control session; after the "
-                    "takeover approval it does not prompt again. If "
-                    "foreground is false, ask the user to click the "
+                    "If foreground is false, ask the user to click the "
                     "window or open it from the tray."
                 ),
                 parameters={
@@ -906,9 +904,8 @@ def create_computer_tools(
                     "resolved against Windows system paths and App "
                     "Paths, so a Git/Unix shim named notepad cannot "
                     "shadow notepad.exe. Pass arguments only when you "
-                    "need a new file/window. Covered by the takeover "
-                    "approval; terminals and password managers stay "
-                    "blocked."
+                    "need a new file/window. Terminals and password "
+                    "managers stay blocked."
                 ),
                 parameters={
                     "type": "object",
@@ -944,10 +941,10 @@ def create_computer_tools(
                 description=(
                     "Perform exactly one action from the latest "
                     "computer_observe result, then immediately return a "
-                    "fresh observation. The first call requires one "
-                    "takeover approval; after that the whole desktop is "
-                    "covered until computer_stop, timeout, or user "
-                    "takeover. Do not reuse an observation after acting. "
+                    "fresh observation. A control session covers the "
+                    "whole desktop until computer_stop, timeout, idle "
+                    "expiry, or the end of the run. Do not reuse an "
+                    "observation after acting. "
                     "UIA actions: click, set_value, type, press_key, "
                     "focus, toggle, expand, collapse, select, scroll, "
                     "drag. Coordinate actions: click_at, scroll_at, "
@@ -1121,8 +1118,7 @@ def create_computer_tools(
                 name="computer_stop",
                 description=(
                     "Stop the active computer control session and hide "
-                    "the control overlay. Always available and never "
-                    "requires approval."
+                    "the control overlay. Always available."
                 ),
                 parameters={
                     "type": "object",

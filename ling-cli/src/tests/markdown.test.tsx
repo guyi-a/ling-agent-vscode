@@ -31,7 +31,7 @@ test("keeps ordinary code blocks as source", () => {
 
 test("wraps CJK list text without dropping a character to column 0", () => {
   const text =
-    "- 原生 diff 审批；四种模式：Manual / Edit automatically / Auto / Plan（只读探索，计划写到 `.agents/plans/` 等你说 Build）";
+    "- 原生 diff 审批；三种模式：Manual / Edit automatically / Auto（命令白名单放在 `.agents/settings.local.json`）";
   const output = outputOf(text, 40);
   const lines = output.split("\n").filter((line) => line.trim().length > 0);
   assert.ok(lines.length > 1, output);

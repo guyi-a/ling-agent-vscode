@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from ling_agent import (
     ApprovalMode,
@@ -607,15 +609,15 @@ def test_coding_agent_registers_computer_list() -> None:
         )
         names = {
             tool.definition.name
-            for tool in agent._create_tools(ApprovalMode.PLAN)
+            for tool in agent._create_tools()
         }
         assert "computer_list" in names
         assert "computer_observe" in names
         assert "computer_screenshot" in names
         assert "computer_stop" in names
-        assert "computer_act" not in names
-        assert "computer_launch" not in names
-        assert "computer_focus" not in names
+        assert "computer_act" in names
+        assert "computer_launch" in names
+        assert "computer_focus" in names
         asyncio.run(agent.close())
 
         without = CodingAgent(
@@ -629,7 +631,7 @@ def test_coding_agent_registers_computer_list() -> None:
         )
         without_names = {
             tool.definition.name
-            for tool in without._create_tools(ApprovalMode.MANUAL)
+            for tool in without._create_tools()
         }
         assert "computer_list" not in without_names
         assert "computer_observe" not in without_names
@@ -638,6 +640,30 @@ def test_coding_agent_registers_computer_list() -> None:
         assert "computer_focus" not in without_names
         assert "computer_stop" not in without_names
         asyncio.run(without.close())
+
+
+def test_orca_surface_hides_ling_computer_tools() -> None:
+    async def stream(*args, **kwargs):
+        raise AssertionError("stream must not run")
+
+    with tempfile.TemporaryDirectory() as temp:
+        with patch.dict(os.environ, {"LING_SURFACE": "orca"}):
+            agent = CodingAgent(
+                model=Model(
+                    id="test",
+                    provider="test",
+                    api="openai-completions",
+                ),
+                stream_fn=stream,
+                workspace_root=Path(temp),
+                computer_service=FakeService(),
+            )
+            names = {
+                tool.definition.name
+                for tool in agent._create_tools()
+            }
+            assert not any(name.startswith("computer_") for name in names)
+            asyncio.run(agent.close())
 
 
 def test_computer_prompt_policy() -> None:

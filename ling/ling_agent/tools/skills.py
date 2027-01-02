@@ -8,7 +8,7 @@ from typing import Sequence
 from ling_ai.types import Tool, ToolCall
 from ling_core import AgentTool, ToolContext, ToolExecution
 
-from ..skills import Skill
+from ..skills import Skill, skill_to_payload
 
 
 def create_skill_tools(
@@ -16,7 +16,11 @@ def create_skill_tools(
     *,
     max_body_chars: int = 50_000,
 ) -> list[AgentTool]:
-    by_name = {skill.name: skill for skill in skills}
+    by_name = {
+        skill.name: skill
+        for skill in skills
+        if not skill.disable_model_invocation
+    }
 
     def load_skill(call: ToolCall, context: ToolContext) -> str | ToolExecution:
         raw_name = call.arguments.get("name")
@@ -35,23 +39,7 @@ def create_skill_tools(
                 is_error=True,
             )
 
-        body = skill.body
-        truncated = len(body) > max_body_chars
-        if truncated:
-            body = body[:max_body_chars] + "\n\n[truncated]"
-
-        scripts_path = skill.dir_path / "scripts"
-        payload = {
-            "ok": True,
-            "name": skill.name,
-            "description": skill.description,
-            "body": body,
-            "skill_path": str(skill.dir_path),
-        }
-        if truncated:
-            payload["truncated"] = True
-        if scripts_path.is_dir():
-            payload["scripts_path"] = str(scripts_path)
+        payload = skill_to_payload(skill, max_body_chars=max_body_chars)
         return json.dumps(payload, ensure_ascii=False)
 
     return [
@@ -59,8 +47,13 @@ def create_skill_tools(
             definition=Tool(
                 name="load_skill",
                 description=(
-                    "Load a task playbook by name. Returns the SKILL.md body "
-                    "plus the absolute skill_path and scripts_path."
+                    "Load a task playbook by name and return the SKILL.md "
+                    "body plus the absolute skill_path and scripts_path. When "
+                    "a request matches a skill-index description, call this "
+                    "first and follow the skill's workflow, output format, "
+                    "and failure handling. Skill files and scripts are "
+                    "read-only; copy scripts into the workspace before "
+                    "customizing them."
                 ),
                 parameters={
                     "type": "object",

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .skills import SKILL_FILE, SOURCE_LING, read_skill_source
 
+# Kept inside the shared ~/.agents/skills root for existing installations.
 MANIFEST_NAME = ".ling-skills.json"
 _IGNORED_PARTS = frozenset({"__pycache__", ".git", ".DS_Store"})
 _IGNORED_SUFFIXES = (".pyc", ".pyo")
@@ -28,6 +29,7 @@ class SkillSyncResult:
     unchanged: list[str] = field(default_factory=list)
     skipped_user: list[str] = field(default_factory=list)
     skipped_modified: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
     diagnostics: list[str] = field(default_factory=list)
 
 
@@ -48,6 +50,7 @@ def sync_bundled_skills(
     manifest = _load_manifest(manifest_path)
     managed = manifest.setdefault("skills", {})
     changed = False
+    source_names: set[str] = set()
 
     for entry in sorted(source_root.iterdir(), key=lambda item: item.name):
         if entry.name.startswith(".") or not entry.is_dir():
@@ -59,6 +62,7 @@ def sync_bundled_skills(
             continue
 
         name = entry.name
+        source_names.add(name)
         destination = target_root / name
         destination_file = destination / SKILL_FILE
 
@@ -105,6 +109,49 @@ def sync_bundled_skills(
         except OSError as exc:
             result.diagnostics.append(
                 f"unable to sync global skill '{name}': {exc}"
+            )
+
+    # Remove managed mirrors for built-ins that no longer exist. Only delete
+    # copies whose tree still matches the manifest hash; never touch a copy
+    # the user edited or a path that is no longer a tagged Ling mirror.
+    for name in sorted(set(managed) - source_names):
+        destination = target_root / name
+        destination_file = destination / SKILL_FILE
+        previous = managed.get(name, {}).get("hash")
+        try:
+            if not destination.exists():
+                managed.pop(name, None)
+                changed = True
+                continue
+            if not destination_file.is_file():
+                result.diagnostics.append(
+                    f"obsolete global skill path is not a skill: {destination}"
+                )
+                continue
+            if read_skill_source(destination_file) != SOURCE_LING:
+                result.skipped_user.append(name)
+                managed.pop(name, None)
+                changed = True
+                continue
+            if not previous:
+                result.skipped_modified.append(name)
+                result.diagnostics.append(
+                    f"global skill '{name}' has no manifest hash; not removed"
+                )
+                continue
+            if skill_tree_hash(destination) != previous:
+                result.skipped_modified.append(name)
+                result.diagnostics.append(
+                    f"global skill '{name}' has local changes; not removed"
+                )
+                continue
+            shutil.rmtree(destination)
+            managed.pop(name, None)
+            result.removed.append(name)
+            changed = True
+        except OSError as exc:
+            result.diagnostics.append(
+                f"unable to remove obsolete global skill '{name}': {exc}"
             )
 
     if changed:

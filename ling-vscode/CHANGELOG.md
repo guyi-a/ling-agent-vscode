@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Refactor the system prompt into stable core, tool descriptions, dynamic context, and mode/host layers; add section budgets, priority-based truncation, cacheable prefix checks, and prompt composition diagnostics.
+- Move point-of-use rules into tool descriptions, make optional tool policies conditional on available tools/surface, and align explore/compaction/Plan/question/background/comment prompts with concise, evidence-first behavior.
+- Remove the `ling-self` built-in skill; self-introductions use the concise core instructions instead. Obsolete unmodified managed skill mirrors are cleaned up while preserving locally modified copies.
+- Add prompt baseline and scenario evaluation scripts under `ling/ling_eval`.
+- Speed up long chat histories and live streaming with indexed timeline item lookup and lighter snapshot copying, and cache unchanged memory files so prompt construction does not re-read them every turn.
+- Resolve explicit `@path` / `@"path with spaces"` file mentions in prompts into a bounded `Referenced files` context block with workspace-relative and absolute paths, ignoring emails, code spans, missing files, and escaping paths; this fills the gap for Orca generic ACP chats that receive `@file` as plain text.
+- Add custom prompt commands from `.agents/commands/*.md` and `~/.agents/commands/*.md` with `description`/`argument-hint` frontmatter, `$ARGUMENTS`/`$1` substitution, reserved-name and same-name skill precedence (built-in > custom command > skill), diagnostics for invalid files, and slash integration across ACP/Orca, TUI, and VS Code.
+- Load Orca's packaged `orca-chat-visuals` skill on the Orca surface, derive the per-chat `ORCA_CHAT_SCRATCH_DIR` from the host environment, and allow `write_file`/`edit_file` only inside that scratch directory so Orca chats can render `::orca-visual` pages while keeping normal approvals.
+- Add optional trusted `.agents/hooks.json` lifecycle command hooks (`session_start`, `user_prompt_submit`, `pre_tool_use`, `post_tool_use`, `stop`, `session_end`) with JSON stdin, per-hook timeouts, fail-open error isolation, `pre_tool_use` deny/exit-2 decisions, and redacted `.agents/hooks.log` diagnostics.
+
 ## 2.4.0
 
 - Fix background tasks being marked interrupted while their sidecar was still running. Tasks now record the sidecar process that created them, and another window or client opening the same database only recovers tasks whose owner has actually exited.

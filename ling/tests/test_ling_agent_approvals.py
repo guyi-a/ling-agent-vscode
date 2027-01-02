@@ -101,6 +101,7 @@ async def _approval_contracts() -> None:
             SlowHandler(), root, timeout_seconds=0.01
         )(_pre_tool("write_file", {"path": "a.txt"}))
         assert timed_out is not None and not timed_out.allowed
+        assert timed_out.reason == "Approval timed out"
 
         cancel = asyncio.Event()
 
@@ -294,7 +295,7 @@ def test_local_allowlist_skips_matching_normal_command() -> None:
         assert handler.requests == []
 
 
-def test_local_allowlist_never_bypasses_destructive_command() -> None:
+def test_local_allowlist_allows_listed_destructive_command() -> None:
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         store = LocalSettingsStore(root)
@@ -317,6 +318,21 @@ def test_local_allowlist_never_bypasses_destructive_command() -> None:
 
         assert decision is not None
         assert decision.allowed is True
+        assert handler.requests == []
+
+
+def test_no_command_is_implicitly_allowed_without_whitelist() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        handler = StaticApprovalHandler(ApprovalDecision.ALLOW_ONCE)
+        hook = create_approval_hook(handler, root)
+
+        decision = asyncio.run(
+            hook(_pre_tool("run_command", {"command": "ls"}))
+        )
+
+        assert decision is not None
+        assert decision.allowed is True
         assert [request.kind for request in handler.requests] == [
             ApprovalKind.COMMAND,
         ]
@@ -327,5 +343,6 @@ if __name__ == "__main__":
     test_allowed_mutations_are_applied_in_order()
     test_denied_write_never_touches_disk()
     test_local_allowlist_skips_matching_normal_command()
-    test_local_allowlist_never_bypasses_destructive_command()
+    test_local_allowlist_allows_listed_destructive_command()
+    test_no_command_is_implicitly_allowed_without_whitelist()
     print("all ling_agent approval tests passed")

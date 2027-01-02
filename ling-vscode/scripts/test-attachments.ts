@@ -44,6 +44,7 @@ async function main(): Promise<void> {
       new Uint8Array(await readFile(absolute)),
       PNG_BYTES,
     );
+    // Legacy session metadata may still resolve through the new directory.
     assert.equal(
       resolveAttachmentFile(
         dir,

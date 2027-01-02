@@ -29,6 +29,7 @@ _ENV_KEYS = (
     "LING_API_BASE_URL",
     "LING_API_PROTOCOL",
     "LING_PROVIDER",
+    "LING_SUPPORTS_VISION",
     "LING_EMBEDDING_MODEL",
     "LING_EMBEDDING_BASE_URL",
     "LING_EMBEDDING_API_KEY",
@@ -145,6 +146,36 @@ def test_invalid_protocol_raises() -> None:
             assert "grpc" in str(exc)
         else:
             raise AssertionError("invalid protocol should raise")
+
+
+def test_supports_vision_env_and_explicit_spec() -> None:
+    with _environment(
+        LING_API_KEY="key",
+        LING_SUPPORTS_VISION="0",
+    ):
+        model, _ = resolve_model(None, None)
+    assert model.supports_vision is False
+
+    with _environment(
+        LING_API_KEY="key",
+        LING_SUPPORTS_VISION="1",
+    ):
+        model, _ = resolve_model(None, None)
+    assert model.supports_vision is True
+
+    with _environment(LING_API_KEY="key"):
+        model, _ = resolve_model(None, None)
+    assert model.supports_vision is None
+
+    resolved, _ = resolve_model_spec(
+        provider="sub2api",
+        model="gpt-6.3-astra",
+        api=OPENAI_RESPONSES,
+        base_url="http://192.168.18.80:14000/v1",
+        api_key="key",
+        supports_vision=False,
+    )
+    assert resolved.supports_vision is False
 
 
 def test_anthropic_key_fallback() -> None:

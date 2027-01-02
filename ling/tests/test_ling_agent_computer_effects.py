@@ -16,7 +16,6 @@ from ling_agent import (
     derive_effect,
 )
 from ling_agent.approvals import ApprovalKind, _kind_for_effect
-from ling_agent.effects import plan_mode_denial
 from ling_agent.storage import _effect_from_dict
 from ling_ai.types import ToolCall
 
@@ -37,7 +36,6 @@ def test_readonly_computer_effects_do_not_prompt() -> None:
             assert isinstance(effect, ComputerEffect)
             assert effect.classification == "readonly"
             assert approval_reason(effect, ApprovalMode.MANUAL) is None
-            assert plan_mode_denial(effect) is None
         screenshot = derive_effect(
             _call("computer_screenshot", {"window_id": "w-1"}),
             workspace,
@@ -46,7 +44,6 @@ def test_readonly_computer_effects_do_not_prompt() -> None:
         assert screenshot.operation == "screenshot"
         assert screenshot.classification == "readonly"
         assert approval_reason(screenshot, ApprovalMode.MANUAL) is None
-        assert plan_mode_denial(screenshot) is None
         missing_screenshot = derive_effect(
             _call("computer_screenshot", {}),
             workspace,
@@ -82,8 +79,7 @@ def test_mutating_computer_effect_requires_takeover() -> None:
             ApprovalMode.ACCEPT_WRITE,
             ApprovalMode.AUTO,
         ):
-            assert approval_reason(effect, mode) is not None
-        assert plan_mode_denial(effect) is not None
+            assert approval_reason(effect, mode) is None
         assert _kind_for_effect(effect) is ApprovalKind.COMPUTER
 
 
@@ -96,7 +92,8 @@ def test_launch_computer_effect_and_invalid_args() -> None:
         )
         assert isinstance(launch, ComputerEffect)
         assert launch.classification == "launch"
-        assert approval_reason(launch, ApprovalMode.AUTO) is not None
+        assert approval_reason(launch, ApprovalMode.MANUAL) is None
+        assert approval_reason(launch, ApprovalMode.AUTO) is None
         focus = derive_effect(
             _call("computer_focus", {"window_id": "w-1"}),
             workspace,
@@ -104,8 +101,8 @@ def test_launch_computer_effect_and_invalid_args() -> None:
         assert isinstance(focus, ComputerEffect)
         assert focus.operation == "focus"
         assert focus.classification == "mutating"
-        assert approval_reason(focus, ApprovalMode.AUTO) is not None
-        assert plan_mode_denial(focus) is not None
+        assert approval_reason(focus, ApprovalMode.MANUAL) is None
+        assert approval_reason(focus, ApprovalMode.AUTO) is None
         missing_window = derive_effect(
             _call("computer_observe", {}),
             workspace,

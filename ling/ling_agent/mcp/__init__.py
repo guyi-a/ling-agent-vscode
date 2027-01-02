@@ -5,7 +5,9 @@ from .config import (
     McpConfigIssue,
     McpConfigStore,
     McpServerConfig,
+    load_effective_mcp_config,
     load_mcp_config,
+    workspace_mcp_enabled,
 )
 from .manager import McpManager, McpStatus
 from .tools import create_mcp_tools
@@ -18,5 +20,7 @@ __all__ = [
     "McpServerConfig",
     "McpStatus",
     "create_mcp_tools",
+    "load_effective_mcp_config",
     "load_mcp_config",
+    "workspace_mcp_enabled",
 ]

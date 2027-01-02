@@ -215,6 +215,7 @@ async def _integration(root: Path) -> None:
     assert (workspace / "README.md").read_text(encoding="utf-8").strip() == "new"
     assert [request.tool_name for request in approvals.requests] == [
         "edit_file",
+        "run_command",
     ]
     assert committed
     assert frames
@@ -229,6 +230,7 @@ async def _integration(root: Path) -> None:
         "completed",
     ]
     assert [item.status for item in approvals_items] == [
+        "approved",
         "approved",
     ]
     assert snapshot.runs[events[0].run_id].status == "completed"

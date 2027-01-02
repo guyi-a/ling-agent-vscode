@@ -52,6 +52,7 @@ def test_approval_policy_matrix() -> None:
         root = Path(temp)
         read = FilesystemReadEffect(operation="read", path=root / "a.txt")
         write = FilesystemWriteEffect(operation="write", path=root / "a.txt")
+        edit = FilesystemWriteEffect(operation="edit", path=root / "a.txt")
         harmless = ProcessExecEffect(
             command="Get-Location",
             cwd=root,
@@ -67,19 +68,37 @@ def test_approval_policy_matrix() -> None:
             cwd=root,
             classification="destructive",
         )
-        private_network = NetworkEffect(
-            operation="fetch",
-            target="http://127.0.0.1:8080",
-            private_host=True,
-        )
-        public_network = NetworkEffect(
-            operation="fetch",
-            target="https://example.com",
-            private_host=False,
-        )
-        unknown = UnknownEffect(note="unknown tool")
-        meta = MetaEffect(operation="todo")
-        subagent = SubagentEffect()
+        other_effects = [
+            MetaEffect(operation="todo"),
+            SubagentEffect(),
+            NetworkEffect(
+                operation="fetch",
+                target="http://127.0.0.1:8080",
+                private_host=True,
+            ),
+            BrowserEffect(
+                action="click",
+                classification="mutating",
+            ),
+            McpAdminEffect(operation="add_server", server="local"),
+            McpEffect(
+                server="local",
+                tool="write",
+                transport="stdio",
+                target="node server.js",
+                private_host=True,
+                read_only=False,
+                destructive=True,
+                open_world=False,
+                trusted_annotations=False,
+            ),
+            ComputerEffect(
+                operation="act",
+                classification="mutating",
+                window_id="w-1",
+            ),
+            UnknownEffect(note="unknown tool"),
+        ]
 
         modes = [
             ApprovalMode.MANUAL,
@@ -88,20 +107,25 @@ def test_approval_policy_matrix() -> None:
         ]
 
         assert [approval_reason(read, mode) for mode in modes] == [None, None, None]
-        assert [approval_reason(meta, mode) for mode in modes] == [None, None, None]
-        assert [approval_reason(subagent, mode) for mode in modes] == [
-            None,
-            None,
-            None,
-        ]
+        for effect in other_effects:
+            assert [approval_reason(effect, mode) for mode in modes] == [
+                None,
+                None,
+                None,
+            ]
         assert [approval_reason(write, mode) for mode in modes] == [
             f"write {root / 'a.txt'}",
             None,
             None,
         ]
+        assert [approval_reason(edit, mode) for mode in modes] == [
+            f"edit {root / 'a.txt'}",
+            None,
+            None,
+        ]
         assert [approval_reason(harmless, mode) for mode in modes] == [
-            None,
-            None,
+            "harmless command",
+            "harmless command",
             None,
         ]
         assert [approval_reason(normal, mode) for mode in modes] == [
@@ -114,24 +138,9 @@ def test_approval_policy_matrix() -> None:
             "destructive command",
             None,
         ]
-        assert [approval_reason(private_network, mode) for mode in modes] == [
-            "private network URL is blocked",
-            "private network URL is blocked",
-            None,
-        ]
-        assert [approval_reason(public_network, mode) for mode in modes] == [
-            None,
-            None,
-            None,
-        ]
-        assert [approval_reason(unknown, mode) for mode in modes] == [
-            "unknown tool",
-            "unknown tool",
-            None,
-        ]
 
 
-def test_sensitive_write_requires_approval_except_auto() -> None:
+def test_sensitive_files_follow_the_normal_file_policy() -> None:
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         sensitive_path = FilesystemWriteEffect(
@@ -144,83 +153,53 @@ def test_sensitive_write_requires_approval_except_auto() -> None:
         )
         call = _write_call("config.txt", "API_KEY=secret")
 
+        assert approval_reason(sensitive_path, ApprovalMode.MANUAL) == (
+            f"write {root / '.env'}"
+        )
+        assert (
+            approval_reason(sensitive_content, ApprovalMode.MANUAL, call)
+            == f"write {root / 'config.txt'}"
+        )
+        for mode in (ApprovalMode.ACCEPT_WRITE, ApprovalMode.AUTO):
+            assert approval_reason(sensitive_path, mode) is None
+            assert approval_reason(sensitive_content, mode, call) is None
+
+
+def test_memory_write_is_not_treated_as_a_file_approval() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        workspace = Workspace(Path(temp))
+        call = ToolCall(
+            id="call-1",
+            name="memory_write",
+            arguments={
+                "name": "note",
+                "content": "hello",
+                "scope": "workspace",
+            },
+        )
+        effect = derive_effect(call, workspace)
+        assert isinstance(effect, FilesystemWriteEffect)
         for mode in (
             ApprovalMode.MANUAL,
             ApprovalMode.ACCEPT_WRITE,
-            ApprovalMode.PLAN,
+            ApprovalMode.AUTO,
         ):
-            assert approval_reason(sensitive_path, mode) == "sensitive file"
-            assert (
-                approval_reason(sensitive_content, mode, call)
-                == "content may contain credentials"
-            )
-        assert approval_reason(
-            sensitive_path,
-            ApprovalMode.AUTO,
-        ) is None
-        assert approval_reason(
-            sensitive_content,
-            ApprovalMode.AUTO,
-            call,
-        ) is None
+            assert approval_reason(effect, mode, call) is None
 
 
-def test_auto_only_approves_mutating_computer_control() -> None:
-    root = Path("E:/workspace")
-    allowed = [
-        ProcessExecEffect(
-            command="git reset --hard",
-            cwd=root,
-            classification="destructive",
-        ),
-        FilesystemWriteEffect(
-            operation="write",
-            path=root / ".env",
-        ),
-        NetworkEffect(
-            operation="fetch",
-            target="http://127.0.0.1:8080",
-            private_host=True,
-        ),
-        BrowserEffect(
-            action="execute_script",
-            classification="script",
-        ),
-        McpAdminEffect(operation="add_server", server="local"),
-        McpEffect(
-            server="remote",
-            tool="delete",
-            transport="http",
-            target="https://example.com/mcp",
-            private_host=False,
-            read_only=False,
-            destructive=True,
-            open_world=True,
-            trusted_annotations=False,
-        ),
-        UnknownEffect(note="unknown tool"),
+def test_plan_is_not_an_approval_mode() -> None:
+    assert [mode.value for mode in ApprovalMode] == [
+        "manual",
+        "accept-write",
+        "auto",
     ]
-    assert all(
-        approval_reason(effect, ApprovalMode.AUTO) is None
-        for effect in allowed
-    )
-
-    computer = ComputerEffect(
-        operation="act",
-        classification="mutating",
-        window_id="w-1",
-    )
-    assert approval_reason(computer, ApprovalMode.AUTO) is not None
-    readonly_computer = ComputerEffect(
-        operation="observe",
-        classification="readonly",
-        window_id="w-1",
-    )
-    assert approval_reason(readonly_computer, ApprovalMode.AUTO) is None
+    assert not hasattr(ApprovalMode, "PLAN")
 
 
 if __name__ == "__main__":
+    test_search_codebase_is_read_only()
     test_approval_policy_matrix()
-    test_sensitive_write_requires_approval_except_auto()
-    test_auto_only_approves_mutating_computer_control()
+    test_sensitive_files_follow_the_normal_file_policy()
+    test_memory_write_is_not_treated_as_a_file_approval()
+    test_plan_is_not_an_approval_mode()
     print("all ling_agent approval policy tests passed")

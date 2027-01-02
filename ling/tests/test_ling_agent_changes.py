@@ -150,6 +150,16 @@ def test_revert_rejects_external_changes() -> None:
         asyncio.run(_revert_conflict(Path(temp)))
 
 
+def test_change_paths_do_not_redirect_legacy_ling_prefix() -> None:
+    from ling_agent.changes import normalize_change_path
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        assert normalize_change_path(root, ".agents/plans/a.md") == ".agents/plans/a.md"
+        assert normalize_change_path(root, ".ling/plans/a.md") == ".ling/plans/a.md"
+
+
 if __name__ == "__main__":
     test_per_run_ledger_and_undo()
     test_revert_rejects_external_changes()
+    test_change_paths_do_not_redirect_legacy_ling_prefix()

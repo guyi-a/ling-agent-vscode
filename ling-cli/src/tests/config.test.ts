@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -108,6 +109,82 @@ test("the launch surface overrides any inherited client identity", () => {
   } finally {
     if (previous === undefined) delete process.env.LING_SURFACE;
     else process.env.LING_SURFACE = previous;
+  }
+});
+
+test("derives Orca visual skill root and chat scratch only for Orca", () => {
+  const root = tempDir();
+  const resources = path.join(
+    root,
+    "Orca.app",
+    "Contents",
+    "Resources",
+  );
+  const skillsRoot = path.join(
+    resources,
+    "native-chat-visuals",
+    "skills",
+  );
+  const skillDir = path.join(skillsRoot, "orca-chat-visuals");
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(skillDir, "SKILL.md"),
+    "---\nname: orca-chat-visuals\ndescription: Visuals\n---\n",
+    "utf8",
+  );
+  const cli = path.join(resources, "bin", "orca");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, "stub", "utf8");
+  const userData = path.join(root, "user-data");
+  const sessionId = "0f3b5e76-9a0d-4a86-8d42-7b1f9c2e4a10";
+  const digest = createHash("sha256")
+    .update(sessionId, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  const expectedScratch = path.join(
+    userData,
+    "chat-scratch",
+    digest,
+  );
+  const names = [
+    "ORCA_CLI_COMMAND",
+    "ORCA_USER_DATA_PATH",
+    "ORCA_AGENT_SESSION_ID",
+    "ORCA_CHAT_SCRATCH_DIR",
+    "LING_ORCA_SKILLS_ROOT",
+  ] as const;
+  const saved: Partial<Record<(typeof names)[number], string>> = {};
+  for (const name of names) {
+    if (process.env[name] !== undefined) {
+      saved[name] = process.env[name];
+    }
+  }
+  process.env.ORCA_CLI_COMMAND = cli;
+  process.env.ORCA_USER_DATA_PATH = userData;
+  process.env.ORCA_AGENT_SESSION_ID = sessionId;
+  process.env.ORCA_CHAT_SCRATCH_DIR = path.join(root, "stale-scratch");
+  delete process.env.LING_ORCA_SKILLS_ROOT;
+  try {
+    const orca = buildSidecarEnv({}, options(), "orca");
+    assert.equal(orca.LING_SURFACE, "orca");
+    assert.equal(orca.LING_ORCA_SKILLS_ROOT, skillsRoot);
+    assert.equal(orca.ORCA_CHAT_SCRATCH_DIR, expectedScratch);
+    assert.equal(fs.statSync(expectedScratch).isDirectory(), true);
+
+    for (const surface of ["tui", "acp"] as const) {
+      const env = buildSidecarEnv({}, options(), surface);
+      assert.equal(env.LING_ORCA_SKILLS_ROOT, undefined);
+      assert.equal(env.ORCA_CHAT_SCRATCH_DIR, undefined);
+    }
+  } finally {
+    for (const name of names) {
+      if (saved[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = saved[name];
+      }
+    }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -335,6 +412,9 @@ test("normalizes v2 providers and resolves active model env", () => {
     assert.equal(composite.compositeId, "sub2api/gpt-6.3-astra");
     assert.equal(composite.effort, "medium");
     assert.equal(composite.contextWindowTokens, 1050000);
+    assert.equal(composite.supportsVision, true);
+    assert.equal(switched.LING_SUPPORTS_VISION, "1");
+    assert.equal(active.LING_SUPPORTS_VISION, undefined);
 
     const catalog = modelCatalog(config);
     assert.deepEqual(

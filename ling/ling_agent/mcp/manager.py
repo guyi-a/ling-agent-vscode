@@ -35,7 +35,7 @@ from .config import (
     McpConfigIssue,
     McpConfigStore,
     McpServerConfig,
-    load_mcp_config,
+    load_effective_mcp_config,
 )
 
 _MAX_TOOL_NAME_LENGTH = 64
@@ -83,6 +83,7 @@ class McpRuntimeStatus:
     config_path: str
     servers: tuple[McpStatus, ...]
     issues: tuple[McpConfigIssue, ...]
+    workspace_config_path: str | None = None
 
 
 @dataclass(slots=True)
@@ -403,11 +404,12 @@ class McpManager:
             else default_mcp_state_root().expanduser().resolve()
         )
         self.auth_root = self.state_root / "mcp-auth"
+        self._explicit_config_path = config_path is not None
         self.store = McpConfigStore(
             self.workspace_root,
             path=config_path,
         )
-        self.config: McpConfig = self.store.load()
+        self.config: McpConfig = self._load_effective_config()
         self.cache_path = self.state_root / "mcp-cache.json"
         self._cache = _load_cache(self.cache_path)
         self._connections: dict[str, _McpConnection] = {}
@@ -420,8 +422,18 @@ class McpManager:
         self._closed = False
         self._lock = asyncio.Lock()
 
+    def _load_effective_config(self) -> McpConfig:
+        return load_effective_mcp_config(
+            self.workspace_root,
+            global_path=(
+                self.store.path
+                if self._explicit_config_path
+                else None
+            ),
+        )
+
     def reload(self) -> McpConfig:
-        self.config = self.store.load()
+        self.config = self._load_effective_config()
         active_keys = {
             server.pool_key()
             for server in self.config.servers
@@ -610,9 +622,22 @@ class McpManager:
             config_path=str(self.config.path),
             servers=tuple(statuses),
             issues=self.config.issues,
+            workspace_config_path=(
+                str(self.config.workspace_path)
+                if self.config.workspace_path is not None
+                else None
+            ),
         )
 
     async def add_server(self, server: McpServerConfig) -> McpRuntimeStatus:
+        self.reload()
+        existing = self.config.get(server.name)
+        if existing is not None and existing.source == "workspace":
+            raise ValueError(
+                f"MCP server {server.name!r} is defined in workspace "
+                ".agents/mcp.json; edit that file or remove it before "
+                "adding a global server with the same name."
+            )
         self.store.upsert(server)
         self.reload()
         self._invalidate_bindings(server.name)
@@ -625,6 +650,15 @@ class McpManager:
         name: str,
         enabled: bool,
     ) -> McpRuntimeStatus:
+        self.reload()
+        current = self.config.get(name)
+        if current is None:
+            raise ValueError(f"Unknown MCP server: {name}")
+        if current.source == "workspace":
+            raise ValueError(
+                f"MCP server {name!r} is defined in workspace "
+                ".agents/mcp.json; edit that file instead."
+            )
         self.store.set_enabled(name, enabled)
         self.reload()
         self._invalidate_bindings(name)
@@ -635,6 +669,11 @@ class McpManager:
     async def remove_server(self, name: str) -> McpRuntimeStatus:
         self.reload()
         current = self.config.get(name)
+        if current is not None and current.source == "workspace":
+            raise ValueError(
+                f"MCP server {name!r} is defined in workspace "
+                ".agents/mcp.json; edit that file instead."
+            )
         if current is not None:
             await self._credential_store(current).clear()
         self.store.remove(name)

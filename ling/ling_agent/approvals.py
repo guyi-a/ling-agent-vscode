@@ -27,7 +27,6 @@ from .effects import (
     approval_reason,
     derive_effect,
     effect_digest,
-    plan_mode_denial,
 )
 from .local_settings import LocalSettingsStore
 from .workspace import Workspace
@@ -90,6 +89,13 @@ class _PendingApproval:
     future: asyncio.Future[ApprovalDecision]
 
 
+@dataclass(slots=True, frozen=True)
+class ApprovalWaitResult:
+    decision: ApprovalDecision
+    timed_out: bool = False
+    cancelled: bool = False
+
+
 class ApprovalManager:
     """Track pending approvals and bind decisions to exact effects."""
 
@@ -150,6 +156,20 @@ class ApprovalManager:
         cancel_event: asyncio.Event | None,
         timeout_seconds: float,
     ) -> ApprovalDecision:
+        outcome = await self.wait_with_reason(
+            approval_id,
+            cancel_event=cancel_event,
+            timeout_seconds=timeout_seconds,
+        )
+        return outcome.decision
+
+    async def wait_with_reason(
+        self,
+        approval_id: str,
+        *,
+        cancel_event: asyncio.Event | None,
+        timeout_seconds: float,
+    ) -> ApprovalWaitResult:
         pending = self._by_id.get(approval_id)
         if pending is None:
             raise KeyError(f"Unknown approval: {approval_id}")
@@ -165,10 +185,14 @@ class ApprovalManager:
         if cancel_task is not None:
             tasks.add(cancel_task)
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        timed_out = False
+        cancelled = False
         if wait_task in done:
             decision = await wait_task
         else:
             decision = ApprovalDecision.DENY
+            cancelled = cancel_task is not None and cancel_task in done
+            timed_out = not cancelled
             self.resolve(
                 approval_id,
                 pending.request.effect_digest,
@@ -183,7 +207,11 @@ class ApprovalManager:
             if task is not None:
                 with suppress(asyncio.CancelledError, Exception):
                     await task
-        return decision
+        return ApprovalWaitResult(
+            decision=decision,
+            timed_out=timed_out,
+            cancelled=cancelled,
+        )
 
     def resolve(
         self,
@@ -260,8 +288,6 @@ def create_approval_hook(
     timeout_seconds: float = 120.0,
     effect_resolver: Callable[[ToolCall], Effect | None] | None = None,
     deny_checker: Callable[[Effect, ToolCall], str | None] | None = None,
-    grant_checker: Callable[[Effect, ToolCall], bool] | None = None,
-    on_grant: Callable[[Effect, str], None] | None = None,
     local_settings: LocalSettingsStore | None = None,
 ) -> HookCallback:
     if timeout_seconds <= 0:
@@ -285,58 +311,21 @@ def create_approval_hook(
             else None
         ) or derive_effect(event.call, resolved_workspace)
         mode_now = mode_provider()
-        if mode_now is ApprovalMode.PLAN:
-            denial = plan_mode_denial(effect)
-            if denial is not None:
-                return _deny(denial)
         if deny_checker is not None:
             denial = deny_checker(effect, event.call)
             if denial:
                 return _deny(denial)
-        if grant_checker is not None and grant_checker(
-            effect,
-            event.call,
-        ):
-            return PreToolUseDecision(allowed=True)
         reason = approval_reason(effect, mode_now, event.call)
         if reason is None:
             return None
         if (
             local_settings is not None
             and isinstance(effect, ProcessExecEffect)
-            and effect.classification != "destructive"
             and local_settings.allows_command(effect.command)
         ):
             return PreToolUseDecision(allowed=True)
         if handler is None:
             return _deny("Approval required but no handler is configured")
-        if (
-            isinstance(effect, ComputerEffect)
-            and effect.classification != "readonly"
-        ):
-            pending_computer = next(
-                (
-                    pending
-                    for pending in approval_manager.pending()
-                    if pending.kind is ApprovalKind.COMPUTER
-                ),
-                None,
-            )
-            if pending_computer is not None:
-                result = await approval_manager.wait(
-                    pending_computer.approval_id,
-                    cancel_event=event.context.cancel_event,
-                    timeout_seconds=timeout_seconds,
-                )
-                if result is ApprovalDecision.ALLOW_ONCE:
-                    if on_grant is not None:
-                        with suppress(Exception):
-                            on_grant(
-                                effect,
-                                pending_computer.approval_id,
-                            )
-                    return PreToolUseDecision(allowed=True)
-                return _deny("Permission denied")
 
         request = approval_manager.open(
             call_id=event.call.id,
@@ -381,12 +370,21 @@ def create_approval_hook(
                 )
 
         present_task = asyncio.create_task(present())
+        terminal_reason: str | None = None
         try:
-            result = await approval_manager.wait(
+            wait_result = await approval_manager.wait_with_reason(
                 request.approval_id,
                 cancel_event=event.context.cancel_event,
                 timeout_seconds=timeout_seconds,
             )
+            if wait_result.timed_out:
+                terminal_reason = "Approval timed out"
+            elif wait_result.cancelled:
+                terminal_reason = "Approval cancelled"
+            if terminal_reason is not None:
+                setter = getattr(handler, "set_cancel_reason", None)
+                if callable(setter):
+                    setter(request.approval_id, terminal_reason)
         except AgentFatalError:
             raise
         finally:
@@ -395,10 +393,10 @@ def create_approval_hook(
                 with suppress(asyncio.CancelledError, Exception):
                     await present_task
 
+        result = wait_result.decision
+        if terminal_reason is not None:
+            denial_reason = terminal_reason
         if result is ApprovalDecision.ALLOW_ONCE:
-            if on_grant is not None:
-                with suppress(Exception):
-                    on_grant(effect, request.approval_id)
             return PreToolUseDecision(allowed=True)
         feedback_getter = getattr(handler, "feedback_for", None)
         if callable(feedback_getter):
@@ -416,6 +414,7 @@ __all__ = [
     "ApprovalHandler",
     "ApprovalKind",
     "ApprovalManager",
+    "ApprovalWaitResult",
     "ApprovalMode",
     "ApprovalRequest",
     "create_approval_hook",

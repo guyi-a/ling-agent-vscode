@@ -1,6 +1,6 @@
 """Coding-agent harness built on ling_core."""
 
-from .agent import CodingAgent
+from .agent import CodingAgent, messages_from_committed_events
 from .attachments import (
     MAX_ATTACHMENT_FILE_BYTES,
     MAX_ATTACHMENT_IMAGE_BYTES,
@@ -28,8 +28,19 @@ from .changes import (
     ChangeError,
     RunChange,
 )
+from .compaction import CompactionAttempt, CompactionOutcome
 from .computer.service import ComputerService
 from .config import ComputerUseConfig, HarnessConfig
+from .context_usage import (
+    CompactionUsageState,
+    ContextBreakdown,
+    ContextCategory,
+    ContextCompactionUsage,
+    ContextUsage,
+    ContextUsageSource,
+    build_context_breakdown,
+    build_context_usage,
+)
 from .effects import (
     ApprovalMode,
     BrowserEffect,
@@ -69,6 +80,7 @@ from .events import (
     StreamFrameEnvelope,
     ToolArgumentsDelta,
     ToolExecutionStarted,
+    ToolOutputDelta,
     ToolResultCommitted,
     ToolStatusChanged,
     UsageUpdated,
@@ -100,7 +112,9 @@ from .memory import (
     default_global_memory_root,
     format_memories_for_prompt,
     inspect_memories,
+    legacy_global_memory_roots,
     load_memories,
+    migrate_legacy_global_memory_root,
     workspace_memory_root,
 )
 from .selections import (
@@ -116,17 +130,44 @@ from .session import (
     SessionPersistenceError,
     SessionStateError,
     SessionTurn,
+    compaction_matches_context,
+    latest_compaction_record,
+)
+from .mentions import (
+    MAX_FILE_MENTIONS,
+    ReferencedFile,
+    format_referenced_files,
+    resolve_file_mentions,
+)
+from .commands import (
+    CustomCommand,
+    CommandLoadResult,
+    command_to_payload,
+    expand_custom_command,
+    format_custom_command,
+    global_commands_root,
+    load_commands,
+    workspace_commands_root,
 )
 from .skill_sync import sync_bundled_skills
 from .skills import (
+    CLAUDE_SKILLS_ENV,
+    GLOBAL_SKILLS_ALLOW_ENV,
+    GLOBAL_SKILLS_DENY_ENV,
     SKILL_FILE,
     SOURCE_LING,
     Skill,
     SkillLoadResult,
+    claude_skills_enabled,
+    expand_skill_command,
+    format_skill_prompt,
     format_skills_index,
+    global_claude_skills_root,
     global_skills_root,
     load_skills,
     read_skill_source,
+    skill_available_on_surface,
+    workspace_claude_skills_root,
     workspace_skills_root,
 )
 from .subagents import (
@@ -187,6 +228,17 @@ from .workspace import (
 
 __all__ = [
     "CodingAgent",
+    "messages_from_committed_events",
+    "CompactionUsageState",
+    "ContextBreakdown",
+    "ContextCategory",
+    "ContextCompactionUsage",
+    "ContextUsage",
+    "ContextUsageSource",
+    "build_context_breakdown",
+    "build_context_usage",
+    "compaction_matches_context",
+    "latest_compaction_record",
     "MAX_ATTACHMENT_FILE_BYTES",
     "MAX_ATTACHMENT_IMAGE_BYTES",
     "MAX_OPTIONS",
@@ -218,6 +270,8 @@ __all__ = [
     "CommittedEvent",
     "CommittedEventEnvelope",
     "CompactionApplied",
+    "CompactionAttempt",
+    "CompactionOutcome",
     "CallbackEventSink",
     "CommandClassification",
     "DEFAULT_TOOL_NAMES",
@@ -252,6 +306,18 @@ __all__ = [
     "RunChangesReverted",
     "RunStarted",
     "SKILL_FILE",
+    "MAX_FILE_MENTIONS",
+    "ReferencedFile",
+    "format_referenced_files",
+    "resolve_file_mentions",
+    "CustomCommand",
+    "CommandLoadResult",
+    "command_to_payload",
+    "expand_custom_command",
+    "format_custom_command",
+    "global_commands_root",
+    "load_commands",
+    "workspace_commands_root",
     "Skill",
     "SkillLoadResult",
     "RunStopped",
@@ -287,6 +353,7 @@ __all__ = [
     "build_explore_prompt",
     "ToolArgumentsDelta",
     "ToolExecutionStarted",
+    "ToolOutputDelta",
     "ToolResultCommitted",
     "ToolStatusChanged",
     "TimelineItem",
@@ -326,17 +393,25 @@ __all__ = [
     "FileReadTracker",
     "create_read_guard_hook",
     "format_skills_index",
+    "format_skill_prompt",
+    "expand_skill_command",
     "format_memories_for_prompt",
     "inspect_memories",
+    "legacy_global_memory_roots",
     "load_memories",
+    "migrate_legacy_global_memory_root",
     "default_global_memory_root",
     "load_skills",
     "global_skills_root",
+    "global_claude_skills_root",
+    "claude_skills_enabled",
     "read_skill_source",
+    "skill_available_on_surface",
     "sync_bundled_skills",
     "SOURCE_LING",
     "question_request_to_dict",
     "workspace_skills_root",
+    "workspace_claude_skills_root",
     "workspace_memory_root",
     "answer_to_dict",
     "normalize_answers",

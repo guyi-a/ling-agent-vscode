@@ -1,6 +1,6 @@
 ---
 name: inline-visualization
-description: 当回答涉及流程、架构、机制、因果、对比、时间线、状态机、层级关系，或用户明确要求画图 / 图解 / 示意图时使用。把内容画成对话内直接渲染的图（自包含 HTML/SVG），而不是用文字罗列。不承接数值图表（折线/柱状/饼图，当前无图表库）、海报、头像、写实插画、地图。
+description: 当回答涉及流程、架构、机制、因果、对比、时间线、状态机、层级关系，或用户明确要求画图 / 图解 / 示意图时使用。会先判断宿主：Orca 用文件 + ::orca-visual 指令（优先复用 orca-chat-visuals），VS Code / Ling 用 type="renderer" 围栏。不承接数值图表（折线/柱状/饼图，当前无图表库）、海报、头像、写实插画、地图。
 source: ling
 ---
 
@@ -8,7 +8,38 @@ source: ling
 
 把适合图示的内容画成**在对话里直接渲染出来的图**，而不是让用户读一长串文字或自己想象。
 
-## 输出格式（唯一的硬约定）
+## 0. 先判断宿主（每次画图前）
+
+本 skill 同时服务 Orca 和 VS Code / Ling，两个宿主的渲染契约不同。画图前先用 shell 执行一次只读检查：
+
+```sh
+if [ -n "$ORCA_CHAT_SCRATCH_DIR" ]; then
+  echo orca
+elif [ "$TERM_PROGRAM" = "vscode" ] || [ -n "$VSCODE_PID" ] || [ -n "$VSCODE_IPC_HOOK_CLI" ]; then
+  echo vscode
+else
+  echo unknown
+fi
+```
+
+- 输出 `orca`：不要使用本 skill 的 `html type="renderer"` 围栏。优先加载 Orca 的可视化 skill（`orca-chat-visuals`）并完全遵循它；如果该 skill 不可用，按下面的 Orca fallback 执行。
+- 输出 `vscode`：使用本 skill 的 Ling / VS Code 格式。
+- 输出 `unknown`：不要猜，改用文字或表格；如果画图确实重要，先问用户当前宿主。
+
+检测只做一次；同一会话里宿主不会变。
+
+## 输出格式（按宿主选择）
+
+### Orca 分支
+
+不要输出 `html type="renderer"`。优先加载 `orca-chat-visuals`；不可用时按 Orca fallback：
+
+1. 把完整 HTML 写到 `$ORCA_CHAT_SCRATCH_DIR/<new-name>.html`。文件名只含字母、数字、`.`、`_`、`-`，每次用新文件名，<512 KB。
+2. 内容用完整 HTML 文档；使用 Orca 主题变量并带兜底值，例如 `var(--card, #fff)`、`var(--foreground, #111)`；不写 `100vh`；不要脚本和外部资源。
+3. 在回复中单独一行输出 `::orca-visual{file="<new-name>.html" title="..."}`，不要放进代码块。
+4. 每次回复最多 8 个 visual；文件先写成功，再输出指令。
+
+### VS Code / Ling 分支
 
 先给一句结论，然后输出一个把语言标成 `html`、并把 `type="renderer"` 写进围栏信息的代码块：
 
@@ -22,7 +53,11 @@ source: ling
 ```
 ````
 
-**只有带 `type="renderer"` 的围栏会被渲染成图。** 不加这个标记就是普通代码块，用户看到的是源码。反过来，如果你确实想让用户看到源码，就不要加这个标记。
+**只有带 `type="renderer"` 的围栏会被 Ling / VS Code 渲染成图。** 不加这个标记就是普通代码块。Orca 不识别这个标记，会把整段 HTML 当源码显示；所以 Orca 分支必须走上面的文件 + 指令。
+
+### 两个分支只能二选一
+
+不要同时输出 `html type="renderer"` 和 `::orca-visual`，否则其中一个宿主会多显示一段源码或字面量指令。
 
 ## 不使用本 skill
 
@@ -39,6 +74,8 @@ source: ling
 - 不要 `<script src="...">`、不要 CDN
 - 不要外部图片 / 字体（`<img src="https://...">`、`url(https://...)` 会被剥掉）
 - 需要图片时用内联 SVG 画，或用 CSS 渐变 / 形状
+
+Orca 分支以 `orca-chat-visuals` 的规则为准；本节默认限制用于 VS Code / Ling 分支和 Orca fallback。
 
 **不依赖交互。** 核心结论必须在**初始静态状态**下就看得懂 —— 不要设计成「悬停才显示详情」或「点击展开」。
 
@@ -67,9 +104,11 @@ source: ling
 
 ## 颜色与主题
 
-**结论：在 Codex 里画图，颜色必须自带，不能只依赖主题变量。**
+**VS Code / Ling 分支：颜色必须自带，不能只依赖主题变量。**
 
-Codex 的对话内渲染环境**并不定义**下面这组变量。`fill="var(--text)"` 会解析成无效值，SVG 于是回退到属性初始值（`fill` 的初始值是黑色），最终黑底黑字、整块图什么都看不见。这个坑已经踩过一次，用户看到的就是几个纯黑的方块。
+**Orca 分支：优先使用 Orca 主题变量并带兜底值**（见 `orca-chat-visuals`）；下面的深色配色可作为 fallback。
+
+Ling / Codex 的对话内渲染环境**并不定义**下面这组变量。`fill="var(--text)"` 会解析成无效值，SVG 于是回退到属性初始值（`fill` 的初始值是黑色），最终黑底黑字、整块图什么都看不见。这个坑已经踩过一次，用户看到的就是几个纯黑的方块。
 
 正确做法，按优先级：
 
@@ -109,8 +148,10 @@ Chrome 的 crashpad / mojo 在 Codex 沙箱里会被拒绝、起不来，这一�
 
 ## 自检清单（输出前过一遍）
 
+- 是否先判断了宿主？Orca 分支用文件 + `::orca-visual`，VS Code / Ling 分支用 `type="renderer"`？
+- 是否只输出了一种格式？没有同时出现 `type="renderer"` 和 `::orca-visual`？
 - 这张图是否真的比文字更好懂？如果只是把文字换个排列，就别画
-- 颜色是否自带、或每个 `var()` 都带兜底值？（只写 `var(--x)` 会变黑，渲染环境不定义这些变量）
+- 颜色是否按宿主处理：Orca 用主题变量 + 兜底值，VS Code / Ling 用自带颜色？
 - 是否完全没有脚本和外部资源？
 - 初始状态（不悬停、不点击）能否看懂？
 - 窄屏下会不会溢出、文字会不会被裁？

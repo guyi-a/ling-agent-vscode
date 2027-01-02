@@ -447,11 +447,146 @@ class JsonRpcServer:
             }
 
         if method == "session.new":
-            await self._sessions.new_session()
+            session_id = params.get("sessionId")
+            if session_id is not None and (
+                not isinstance(session_id, str)
+                or not session_id.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "sessionId must be a non-empty string",
+                )
+            await self._sessions.new_session(session_id)
             return {"accepted": True}
 
         if method == "session.snapshot":
             return await self._sessions.snapshot()
+
+        if method == "session.rename":
+            title = params.get("title")
+            session_id = params.get("sessionId")
+            if not isinstance(title, str) or not title.strip():
+                raise JsonRpcError(
+                    -32602,
+                    "title must be a non-empty string",
+                )
+            if session_id is not None and (
+                not isinstance(session_id, str)
+                or not session_id.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "sessionId must be a non-empty string",
+                )
+            try:
+                return await self._sessions.rename_session(
+                    title,
+                    session_id=session_id,
+                )
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "session.compact":
+            instructions = params.get("instructions")
+            if instructions is not None and not isinstance(
+                instructions, str
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "instructions must be a string",
+                )
+            try:
+                return await self._sessions.compact(
+                    instructions=instructions,
+                )
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "commands.list":
+            workspace_root = params.get("workspaceRoot")
+            if not isinstance(workspace_root, str) or not (
+                workspace_root.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "workspaceRoot must be a non-empty string",
+                )
+            try:
+                return await self._sessions.commands_list(workspace_root)
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "commands.load":
+            workspace_root = params.get("workspaceRoot")
+            name = params.get("name")
+            if not isinstance(workspace_root, str) or not (
+                workspace_root.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "workspaceRoot must be a non-empty string",
+                )
+            if not isinstance(name, str) or not name.strip():
+                raise JsonRpcError(
+                    -32602,
+                    "name must be a non-empty string",
+                )
+            try:
+                return await self._sessions.commands_load(
+                    workspace_root,
+                    name,
+                )
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "skills.list":
+            workspace_root = params.get("workspaceRoot")
+            if not isinstance(workspace_root, str) or not (
+                workspace_root.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "workspaceRoot must be a non-empty string",
+                )
+            try:
+                return await self._sessions.skills_list(workspace_root)
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "skills.load":
+            workspace_root = params.get("workspaceRoot")
+            name = params.get("name")
+            if not isinstance(workspace_root, str) or not (
+                workspace_root.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "workspaceRoot must be a non-empty string",
+                )
+            if not isinstance(name, str) or not name.strip():
+                raise JsonRpcError(
+                    -32602,
+                    "name must be a non-empty string",
+                )
+            try:
+                return await self._sessions.skills_load(
+                    workspace_root,
+                    name,
+                )
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "session.contextUsage":
+            try:
+                return await self._sessions.context_usage()
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "session.contextBreakdown":
+            try:
+                return await self._sessions.context_breakdown()
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
 
         if method == "changes.get":
             session_id = params.get("sessionId")
@@ -516,6 +651,17 @@ class JsonRpcServer:
             except ValueError as exc:
                 raise JsonRpcError(-32602, str(exc)) from exc
             return {"task": task}
+
+        if method == "subagent.stop":
+            child_id = params.get("childId")
+            if not isinstance(child_id, str) or not child_id.strip():
+                raise JsonRpcError(
+                    -32602, "childId must be a non-empty string"
+                )
+            try:
+                return await self._sessions.stop_subagent(child_id)
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
 
         if method == "tool.background":
             call_id = params.get("callId")
@@ -590,6 +736,18 @@ class JsonRpcServer:
             applied = await self._sessions.set_approval_mode(mode)
             return {"mode": applied.value}
 
+        if method == "session.setPlanMode":
+            plan_mode = params.get("planMode")
+            if not isinstance(plan_mode, bool):
+                raise JsonRpcError(
+                    -32602, "planMode must be a boolean"
+                )
+            try:
+                applied = await self._sessions.set_plan_mode(plan_mode)
+            except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+            return {"planMode": applied}
+
         if method == "session.setModel":
             required = ("provider", "model", "api", "baseUrl", "apiKey")
             values: dict[str, str] = {}
@@ -640,6 +798,14 @@ class JsonRpcServer:
                     "contextWindowTokens must be an integer between "
                     "1024 and 10000000",
                 )
+            supports_vision = params.get("supportsVision")
+            if supports_vision is not None and not isinstance(
+                supports_vision, bool
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "supportsVision must be a boolean or null",
+                )
             try:
                 return await self._sessions.set_model(
                     provider=values["provider"],
@@ -649,8 +815,34 @@ class JsonRpcServer:
                     api_key=values["apiKey"],
                     headers=headers,
                     context_window_tokens=context_window,
+                    supports_vision=supports_vision,
                 )
             except (RuntimeError, ValueError) as exc:
+                raise JsonRpcError(-32001, str(exc)) from exc
+
+        if method == "session.fork":
+            session_id = params.get("sessionId")
+            if not isinstance(session_id, str) or not session_id:
+                raise JsonRpcError(
+                    -32602, "sessionId must be a string"
+                )
+            workspace_root = params.get("workspaceRoot")
+            if workspace_root is not None and (
+                not isinstance(workspace_root, str)
+                or not workspace_root.strip()
+            ):
+                raise JsonRpcError(
+                    -32602,
+                    "workspaceRoot must be a non-empty string",
+                )
+            try:
+                return await self._sessions.fork_session(
+                    session_id,
+                    workspace_root=workspace_root,
+                )
+            except ValueError as exc:
+                raise JsonRpcError(-32004, str(exc)) from exc
+            except RuntimeError as exc:
                 raise JsonRpcError(-32001, str(exc)) from exc
 
         if method == "session.list":

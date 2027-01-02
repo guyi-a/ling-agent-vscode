@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-from dataclasses import dataclass
+from copy import copy, deepcopy
+from dataclasses import dataclass, replace
 from typing import Any, Literal, TypeAlias
 
 from ling_ai.types import AssistantMessage, TextContent, ThinkingContent, ToolCall, Usage
@@ -30,6 +30,7 @@ from .events import (
     StreamFrameEnvelope,
     ToolArgumentsDelta,
     ToolExecutionStarted,
+    ToolOutputDelta,
     ToolResultCommitted,
     ToolStatusChanged,
     UsageUpdated,
@@ -176,6 +177,8 @@ class TimelineProjector:
         self.session_id = session_id
         self._last_seq = 0
         self._items: list[TimelineItem] = []
+        self._items_by_id: dict[str, TimelineItem] = {}
+        self._index_by_id: dict[str, int] = {}
         self._runs: dict[str, TimelineRun] = {}
         self._frame_seq_by_run: dict[str, int] = {}
         self._committed_assistant_ids: set[str] = set()
@@ -226,7 +229,7 @@ class TimelineProjector:
                 existing.usage = event.message.usage
                 existing.error = event.message.error_message
             else:
-                self._items.append(
+                self._append_item(
                     AssistantTimelineItem(
                         id=item_id,
                         run_id=envelope.run_id,
@@ -281,7 +284,7 @@ class TimelineProjector:
                     error=output if event.result.is_error else None,
                     details=event.result.details,
                 )
-                self._items.append(item)
+                self._append_item(item)
             self._completed_tool_ids.add(event.result.tool_call_id)
             return
 
@@ -374,7 +377,7 @@ class TimelineProjector:
                     turn_id=envelope.turn_id,
                     created_seq=self._next_local_seq(),
                 )
-                self._items.append(item)
+                self._append_item(item)
             if isinstance(frame, AssistantTextDelta):
                 item.text += frame.delta
             else:
@@ -403,7 +406,7 @@ class TimelineProjector:
                     name="",
                     arguments={},
                 )
-                self._items.append(item)
+                self._append_item(item)
             item.arguments_text += frame.delta
             return
 
@@ -420,20 +423,46 @@ class TimelineProjector:
                     name="",
                     arguments={},
                 )
-                self._items.append(item)
+                self._append_item(item)
             item.status = "running" if frame.status == "running" else "requested"
+            return
+
+        if isinstance(frame, ToolOutputDelta):
+            if envelope.call_id in self._completed_tool_ids:
+                return
+            call_id = envelope.call_id or ""
+            if not call_id:
+                return
+            item = self._find(call_id)
+            if not isinstance(item, ToolTimelineItem):
+                item = ToolTimelineItem(
+                    id=call_id,
+                    run_id=envelope.run_id,
+                    turn_id=envelope.turn_id,
+                    created_seq=self._next_local_seq(),
+                    name="",
+                    arguments={},
+                    status="running",
+                )
+                self._append_item(item)
+            item.output += frame.stdout + frame.stderr
 
     def snapshot(self) -> TimelineSnapshot:
         return TimelineSnapshot(
             session_id=self.session_id,
             last_seq=self._last_seq,
-            items=deepcopy(self._items),
+            items=[_copy_timeline_item(item) for item in self._items],
             runs=deepcopy(self._runs),
             frame_seq_by_run=dict(self._frame_seq_by_run),
         )
 
+    def _append_item(self, item: TimelineItem) -> None:
+        self._index_by_id[item.id] = len(self._items)
+        self._items_by_id[item.id] = item
+        self._items.append(item)
+
     def _find(self, item_id: str) -> TimelineItem | None:
-        return next((item for item in self._items if item.id == item_id), None)
+        return self._items_by_id.get(item_id)
 
     def _run_for(self, envelope: CommittedEventEnvelope) -> TimelineRun:
         run = self._runs.get(envelope.run_id)
@@ -446,12 +475,13 @@ class TimelineProjector:
         return run
 
     def _upsert(self, item: TimelineItem) -> None:
-        existing = self._find(item.id)
+        existing = self._items_by_id.get(item.id)
         if existing is None:
-            self._items.append(item)
+            self._append_item(item)
             return
-        index = self._items.index(existing)
+        index = self._index_by_id[item.id]
         self._items[index] = item
+        self._items_by_id[item.id] = item
 
     def _upsert_tool(
         self,
@@ -466,7 +496,7 @@ class TimelineProjector:
             item.arguments = call.arguments
             item.status = status
             return
-        self._items.append(
+        self._append_item(
             ToolTimelineItem(
                 id=call.id,
                 run_id=envelope.run_id,
@@ -530,6 +560,22 @@ def _user_display_text(event: UserMessageCommitted) -> str:
         if marker in text:
             return text.split(marker, 1)[0]
     return text
+
+
+def _copy_timeline_item(item: TimelineItem) -> TimelineItem:
+    if isinstance(item, ToolTimelineItem):
+        return replace(
+            item,
+            arguments=deepcopy(item.arguments),
+            details=deepcopy(item.details),
+        )
+    if isinstance(item, ApprovalTimelineItem):
+        return replace(item, request=deepcopy(item.request))
+    if isinstance(item, BackgroundTaskNoticeItem):
+        return replace(item, tasks=deepcopy(item.tasks))
+    if isinstance(item, AssistantTimelineItem) and item.usage is not None:
+        return replace(item, usage=copy(item.usage))
+    return copy(item)
 
 
 def _user_text(content: object) -> str:

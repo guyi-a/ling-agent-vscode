@@ -91,29 +91,52 @@ function resolveGlobalSkillsRoot(): string {
   return path.join(homedir(), ".agents", "skills");
 }
 
+function claudeSkillsEnabled(): boolean {
+  const value = process.env.LING_CLAUDE_SKILLS?.trim().toLowerCase();
+  return (
+    value === "1" ||
+    value === "true" ||
+    value === "yes" ||
+    value === "on"
+  );
+}
+
+function skillFilterPatterns(name: string): string[] {
+  return (process.env[name] ?? "")
+    .split(/[,;\n]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+function matchesSkillPattern(skillName: string, pattern: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(
+    `^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`,
+  );
+  return regex.test(skillName);
+}
+
+function sharedSkillAllowed(skillName: string): boolean {
+  const allow = skillFilterPatterns("LING_GLOBAL_SKILLS_ALLOW");
+  const deny = skillFilterPatterns("LING_GLOBAL_SKILLS_DENY");
+  if (
+    allow.length > 0 &&
+    !allow.some((pattern) => matchesSkillPattern(skillName, pattern))
+  ) {
+    return false;
+  }
+  if (deny.some((pattern) => matchesSkillPattern(skillName, pattern))) {
+    return false;
+  }
+  return true;
+}
+
 function defaultMcpConfigPath(): string {
   const override = process.env.LING_MCP_CONFIG?.trim();
   if (override) {
     return path.resolve(override);
   }
-  if (process.platform === "darwin") {
-    return path.join(
-      homedir(),
-      "Library",
-      "Application Support",
-      "Ling",
-      "mcp.json",
-    );
-  }
-  const appData = process.env.APPDATA?.trim();
-  if (appData) {
-    return path.join(appData, "Ling", "mcp.json");
-  }
-  const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
-  if (xdgConfig) {
-    return path.join(xdgConfig, "ling-agent", "mcp.json");
-  }
-  return path.join(homedir(), ".config", "ling-agent", "mcp.json");
+  return path.join(homedir(), ".agents", "mcp.json");
 }
 
 function browserBridgePortFromEnv(): number | undefined {
@@ -143,6 +166,7 @@ function sidecarSettings(settings: LingSettings): SidecarSettings {
     approvalTimeoutSeconds: settings.approvalTimeoutSeconds,
     contextWindowTokens:
       model.contextWindowTokens ?? settings.contextWindowTokens,
+    supportsVision: model.supportsVision,
     keepLastUserTurns: settings.keepLastUserTurns,
     browserBridgePort: browserBridgePortFromEnv(),
     embeddingModel: settings.embeddingModel || undefined,
@@ -766,7 +790,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
       },
       {
         label: "Auto",
-        description: "Allow all actions; desktop control still needs takeover",
+        description: "Allow all operations without approval",
         mode: "auto",
       },
     ];
@@ -1316,6 +1340,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     const roots: Array<{
       source: "builtin" | "global" | "workspace";
       root: string;
+      shared?: boolean;
     }> = [];
     const builtin = resolveSkillsRoot(this.extensionUri.fsPath);
     if (builtin) {
@@ -1323,7 +1348,18 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     }
     const globalRoot = resolveGlobalSkillsRoot();
     if (existsSync(globalRoot)) {
-      roots.push({ source: "global", root: globalRoot });
+      roots.push({ source: "global", root: globalRoot, shared: true });
+    }
+    const useClaude = claudeSkillsEnabled();
+    if (useClaude) {
+      const globalClaudeRoot = path.join(homedir(), ".claude", "skills");
+      if (existsSync(globalClaudeRoot)) {
+        roots.push({
+          source: "global",
+          root: globalClaudeRoot,
+          shared: true,
+        });
+      }
     }
     const workspaceRoot =
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ??
@@ -1337,10 +1373,20 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
       if (existsSync(skillsRoot)) {
         roots.push({ source: "workspace", root: skillsRoot });
       }
+      if (useClaude) {
+        const claudeRoot = path.join(
+          workspaceRoot,
+          ".claude",
+          "skills",
+        );
+        if (existsSync(claudeRoot)) {
+          roots.push({ source: "workspace", root: claudeRoot });
+        }
+      }
     }
 
     const found = new Map<string, SkillStatus>();
-    for (const { source, root } of roots) {
+    for (const { source, root, shared } of roots) {
       let entries: Dirent[];
       try {
         entries = readdirSync(root, { withFileTypes: true });
@@ -1349,6 +1395,9 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
       }
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.name.startsWith(".")) {
+          continue;
+        }
+        if (shared && !sharedSkillAllowed(entry.name)) {
           continue;
         }
         const skillDir = path.join(root, entry.name);
@@ -1605,10 +1654,7 @@ class ChatViewProvider implements vscode.WebviewViewProvider {
     if (override) {
       return path.resolve(override);
     }
-    const appData = process.env.APPDATA?.trim();
-    return appData
-      ? path.join(appData, "Ling", "memory")
-      : path.join(homedir(), ".agents", "memory");
+    return path.join(homedir(), ".agents", "memory");
   }
 
   private async handleMemoryOpen(rawPath: string): Promise<void> {

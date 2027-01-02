@@ -192,7 +192,9 @@ def create_memory_tools(store: MemoryStore) -> list[AgentTool]:
                 name="memory_list",
                 description=(
                     "List durable workspace and global memories, including "
-                    "activation state, globs, paths, and diagnostics."
+                    "activation state, globs, paths, and diagnostics. Use "
+                    "this before creating or replacing a memory to avoid "
+                    "duplicates."
                 ),
                 parameters={
                     "type": "object",
@@ -214,8 +216,11 @@ def create_memory_tools(store: MemoryStore) -> list[AgentTool]:
                 description=(
                     "Create or replace a durable memory. Use workspace scope "
                     "for project knowledge and global scope only for stable "
-                    "cross-project preferences. This writes a normal Markdown "
-                    "memory file and requires approval."
+                    "cross-project preferences. Pass only the memory content; "
+                    "frontmatter is generated automatically (do not include a "
+                    "second `---` block). Use only for stable, reusable facts "
+                    "the user asked to remember or confirmed; never save "
+                    "transient task state, credentials, or secrets."
                 ),
                 parameters={
                     "type": "object",
@@ -254,8 +259,9 @@ def create_memory_tools(store: MemoryStore) -> list[AgentTool]:
             definition=Tool(
                 name="memory_delete",
                 description=(
-                    "Delete a durable memory by name and scope. Requires both "
-                    "confirm=true and the normal write approval."
+                    "Delete a durable memory by name and scope. Requires "
+                    "confirm=true. Use only when the user explicitly asks to "
+                    "remove a memory."
                 ),
                 parameters={
                     "type": "object",

@@ -93,6 +93,8 @@ export function resolveAttachmentFile(
   workspaceRoot: string,
   relativePath: string,
 ): string {
+  // Legacy session metadata may still carry the old .ling prefix. Normalize
+  // only for reading; new attachments are always saved under .agents.
   const normalizedPath = relativePath.startsWith(".ling/attachments/")
     ? `.agents/attachments/${relativePath.slice(
         ".ling/attachments/".length,

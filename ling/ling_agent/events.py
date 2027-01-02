@@ -183,12 +183,19 @@ class ToolStatusChanged:
     status: Literal["requested", "running"]
 
 
+@dataclass(slots=True, frozen=True)
+class ToolOutputDelta:
+    stdout: str = ""
+    stderr: str = ""
+
+
 StreamFrame: TypeAlias = (
     AssistantTextDelta
     | AssistantThinkingDelta
     | AssistantThinkingDone
     | ToolArgumentsDelta
     | ToolStatusChanged
+    | ToolOutputDelta
 )
 
 
@@ -246,6 +253,7 @@ __all__ = [
     "StreamFrameEnvelope",
     "ToolArgumentsDelta",
     "ToolExecutionStarted",
+    "ToolOutputDelta",
     "ToolResultCommitted",
     "ToolStatusChanged",
     "UsageUpdated",

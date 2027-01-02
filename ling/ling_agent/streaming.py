@@ -14,6 +14,7 @@ from .events import (
     StreamFrame,
     StreamFrameEnvelope,
     ToolArgumentsDelta,
+    ToolOutputDelta,
     ToolStatusChanged,
 )
 
@@ -55,7 +56,7 @@ class StreamFrameBuffer:
         if isinstance(frame, (AssistantTextDelta, AssistantThinkingDelta)):
             if not message_id:
                 raise ValueError("assistant stream frames require message_id")
-        if isinstance(frame, (ToolArgumentsDelta, ToolStatusChanged)):
+        if isinstance(frame, (ToolArgumentsDelta, ToolStatusChanged, ToolOutputDelta)):
             if not call_id:
                 raise ValueError("tool stream frames require call_id")
 

@@ -213,7 +213,7 @@ def test_ask_user_tool_reports_cancellation() -> None:
     )
     payload = json.loads(output)
     assert payload["cancelled"] is True
-    assert "do not repeat" in payload["message"]
+    assert "do not repeat" in payload["message"].lower()
 
 
 def test_ask_user_tool_is_absent_without_handler() -> None:

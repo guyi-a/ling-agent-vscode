@@ -13,7 +13,7 @@ import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from ling_ai.types import UserMessage
 
@@ -30,6 +30,7 @@ from .workspace import Workspace
 
 TaskUpdateSink = Callable[[BackgroundTaskRecord], None | Awaitable[None]]
 TaskTerminalSink = Callable[[str], None | Awaitable[None]]
+TaskTraceSink = Callable[[str, dict[str, Any]], None | Awaitable[None]]
 RunnerFactory = Callable[[Workspace], SubagentRunner]
 
 MAX_TRACE_BYTES = 64 * 1024
@@ -188,12 +189,14 @@ class BackgroundTaskManager:
         *,
         on_updated: TaskUpdateSink | None = None,
         on_terminal: TaskTerminalSink | None = None,
+        on_trace: TaskTraceSink | None = None,
     ) -> None:
         self._store = store
         self._runner_factory = runner_factory
         self._config = config
         self._on_updated = on_updated
         self._on_terminal = on_terminal
+        self._on_trace = on_trace
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._running: dict[str, _RunningTask] = {}
@@ -550,6 +553,8 @@ class BackgroundTaskManager:
                 self._config,
             )
             runner = self._runner_factory(workspace)
+            if self._on_trace is not None:
+                runner.trace_sink = self._on_trace
             result = await runner.spawn_explore(
                 prompt=task.prompt,
                 description=task.description,
@@ -658,9 +663,9 @@ def background_notification_message(
                 lines.append(f"  Error: {task.error}")
     lines.extend(
         [
-            "Continue the original user request now using these results. "
-            "Do not wait for another user message merely to acknowledge "
-            "this notification.",
+            "Continue the original user request now using these results "
+            "and any user steering received since. Do not wait for another "
+            "user message merely to acknowledge this notification.",
             "</background-tasks-finished>",
         ]
     )

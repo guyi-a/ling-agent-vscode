@@ -1,4 +1,4 @@
-"""Tolerant user-level MCP configuration for all workspaces."""
+"""Tolerant shared global and opt-in workspace MCP configuration."""
 
 from __future__ import annotations
 
@@ -7,12 +7,18 @@ import json
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
-from ..paths import default_mcp_config_path
+from ..local_settings import LocalSettingsStore
+from ..paths import (
+    default_mcp_config_path,
+    legacy_mcp_config_path,
+    workspace_mcp_config_path,
+)
 
 MAX_SERVER_NAME_CHARS = 64
+WORKSPACE_MCP_ENV = "LING_WORKSPACE_MCP"
 
 
 @dataclass(slots=True, frozen=True)
@@ -37,6 +43,7 @@ class McpServerConfig:
     trust_annotations: bool = False
     init_timeout_seconds: float = 30.0
     call_timeout_seconds: float = 120.0
+    source: Literal["global", "workspace"] = "global"
 
     @property
     def target(self) -> str:
@@ -103,6 +110,7 @@ class McpConfig:
     path: Path
     servers: tuple[McpServerConfig, ...] = ()
     issues: tuple[McpConfigIssue, ...] = ()
+    workspace_path: Path | None = None
 
     def get(self, name: str) -> McpServerConfig | None:
         return next(
@@ -115,6 +123,7 @@ def load_mcp_config(
     root: Path,
     *,
     path: str | Path | None = None,
+    source: Literal["global", "workspace"] = "global",
 ) -> McpConfig:
     config_path = (
         Path(path).expanduser().resolve()
@@ -169,7 +178,12 @@ def load_mcp_config(
                 )
             )
             continue
-        parsed = _parse_server(root, name.strip(), value)
+        parsed = _parse_server(
+            root,
+            name.strip(),
+            value,
+            source=source,
+        )
         if isinstance(parsed, McpConfigIssue):
             issues.append(parsed)
         else:
@@ -183,6 +197,144 @@ def load_mcp_config(
     )
 
 
+def _shared_global_mcp_config_path() -> Path:
+    return Path.home() / ".agents" / "mcp.json"
+
+
+def _mcp_env_override_active() -> bool:
+    return bool(os.environ.get("LING_MCP_CONFIG", "").strip())
+
+
+def _copy_private_file(source: Path, target: Path) -> None:
+    data = source.read_bytes()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f"{target.name}.tmp-{os.getpid()}")
+    fd = os.open(
+        temporary,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+        0o600,
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _load_global_mcp_config(
+    root: Path,
+    *,
+    explicit_path: str | Path | None = None,
+) -> McpConfig:
+    if explicit_path is not None:
+        return load_mcp_config(root, path=explicit_path, source="global")
+    if _mcp_env_override_active():
+        return load_mcp_config(
+            root,
+            path=default_mcp_config_path(),
+            source="global",
+        )
+    canonical = _shared_global_mcp_config_path().expanduser().resolve()
+    legacy = legacy_mcp_config_path().expanduser().resolve()
+    read_path = canonical
+    migration_issue: McpConfigIssue | None = None
+    if not canonical.exists() and legacy.is_file():
+        try:
+            _copy_private_file(legacy, canonical)
+        except OSError as exc:
+            migration_issue = McpConfigIssue(
+                message=(
+                    f"Unable to migrate legacy MCP config from {legacy} "
+                    f"to {canonical}: {exc}; reading {legacy} read-only."
+                )
+            )
+            read_path = legacy
+    config = load_mcp_config(root, path=read_path, source="global")
+    if config.path != canonical:
+        config = replace(config, path=canonical)
+    if migration_issue is not None:
+        config = replace(
+            config,
+            issues=(migration_issue, *config.issues),
+        )
+    return config
+
+
+def workspace_mcp_enabled(workspace_root: str | Path) -> bool:
+    override = os.environ.get(WORKSPACE_MCP_ENV, "").strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+    return LocalSettingsStore(
+        workspace_root
+    ).mcp_workspace_config_enabled()
+
+
+def load_effective_mcp_config(
+    root: str | Path,
+    *,
+    global_path: str | Path | None = None,
+    include_workspace: bool | None = None,
+) -> McpConfig:
+    """Load global and optionally locally-trusted workspace MCP config.
+
+    Workspace ``.agents/mcp.json`` is opt-in per workspace via
+    ``.agents/settings.local.json`` (``mcp.workspaceConfig: true``) or the
+    ``LING_WORKSPACE_MCP`` environment variable. Same-name servers in the
+    workspace override global entries.
+    """
+    workspace = Path(root).expanduser().resolve()
+    global_config = _load_global_mcp_config(
+        workspace,
+        explicit_path=global_path,
+    )
+    use_workspace = (
+        workspace_mcp_enabled(workspace)
+        if include_workspace is None
+        else include_workspace
+    )
+    if not use_workspace:
+        return global_config
+    workspace_path = workspace_mcp_config_path(workspace)
+    if workspace_path == global_config.path.resolve():
+        return global_config
+    if not workspace_path.exists():
+        return replace(global_config, workspace_path=workspace_path)
+    workspace_config = load_mcp_config(
+        workspace,
+        path=workspace_path,
+        source="workspace",
+    )
+    merged = {
+        server.name: server for server in global_config.servers
+    }
+    merged.update(
+        {server.name: server for server in workspace_config.servers}
+    )
+    workspace_issues = tuple(
+        replace(
+            issue,
+            message=f"Workspace MCP config: {issue.message}",
+        )
+        for issue in workspace_config.issues
+    )
+    return McpConfig(
+        path=global_config.path,
+        servers=tuple(
+            merged[name]
+            for name in sorted(merged, key=str.casefold)
+        ),
+        issues=(*global_config.issues, *workspace_issues),
+        workspace_path=workspace_path,
+    )
+
+
 class McpConfigStore:
     """Read and atomically update the global MCP config file."""
 
@@ -193,6 +345,7 @@ class McpConfigStore:
         path: str | Path | None = None,
     ) -> None:
         self.root = Path(root).expanduser().resolve()
+        self._explicit_path = path is not None
         self.path = (
             Path(path).expanduser().resolve()
             if path is not None
@@ -202,13 +355,28 @@ class McpConfigStore:
     def ensure_file(self) -> Path:
         if self.path.exists():
             return self.path
-        self._write_document({"mcpServers": {}})
+        self._prepare_write()
+        if not self.path.exists():
+            self._write_document({"mcpServers": {}})
         return self.path
 
     def load(self) -> McpConfig:
-        return load_mcp_config(self.root, path=self.path)
+        if self._explicit_path:
+            return load_mcp_config(
+                self.root,
+                path=self.path,
+                source="global",
+            )
+        if _mcp_env_override_active():
+            return load_mcp_config(
+                self.root,
+                path=self.path,
+                source="global",
+            )
+        return _load_global_mcp_config(self.root)
 
     def upsert(self, server: McpServerConfig) -> None:
+        self._prepare_write()
         document = self._read_document()
         servers = document.setdefault("mcpServers", {})
         if not isinstance(servers, dict):
@@ -228,6 +396,7 @@ class McpConfigStore:
         return updated
 
     def remove(self, name: str) -> None:
+        self._prepare_write()
         document = self._read_document()
         servers = document.setdefault("mcpServers", {})
         if not isinstance(servers, dict):
@@ -238,6 +407,24 @@ class McpConfigStore:
             raise ValueError(f"Unknown MCP server: {name}")
         del servers[name]
         self._write_document(document)
+
+    def _prepare_write(self) -> None:
+        if (
+            self._explicit_path
+            or _mcp_env_override_active()
+            or self.path.exists()
+        ):
+            return
+        legacy = legacy_mcp_config_path().expanduser().resolve()
+        if not legacy.is_file():
+            return
+        try:
+            _copy_private_file(legacy, self.path)
+        except OSError as exc:
+            raise ValueError(
+                f"Unable to migrate legacy MCP config from {legacy} "
+                f"to {self.path}: {exc}"
+            ) from exc
 
     def _read_document(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -261,6 +448,7 @@ class McpConfigStore:
             json.dumps(document, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        os.chmod(temporary, 0o600)
         os.replace(temporary, self.path)
 
 
@@ -268,6 +456,8 @@ def _parse_server(
     root: Path,
     name: str,
     value: object,
+    *,
+    source: Literal["global", "workspace"] = "global",
 ) -> McpServerConfig | McpConfigIssue:
     if not isinstance(value, dict):
         return McpConfigIssue(
@@ -278,9 +468,20 @@ def _parse_server(
     url = value.get("url")
     command = value.get("command")
     if isinstance(url, str) and url.strip() and command is None:
-        return _parse_http_server(name, value, url.strip())
+        return _parse_http_server(
+            name,
+            value,
+            url.strip(),
+            source=source,
+        )
     if isinstance(command, str) and command.strip() and url is None:
-        return _parse_stdio_server(root, name, value, command.strip())
+        return _parse_stdio_server(
+            root,
+            name,
+            value,
+            command.strip(),
+            source=source,
+        )
     return McpConfigIssue(
         name=name,
         message=(
@@ -294,6 +495,8 @@ def _parse_http_server(
     name: str,
     value: dict[str, Any],
     url: str,
+    *,
+    source: Literal["global", "workspace"] = "global",
 ) -> McpServerConfig | McpConfigIssue:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -345,6 +548,7 @@ def _parse_http_server(
             "callTimeoutSeconds",
             120.0,
         ),
+        source=source,
     )
 
 
@@ -353,6 +557,8 @@ def _parse_stdio_server(
     name: str,
     value: dict[str, Any],
     command: str,
+    *,
+    source: Literal["global", "workspace"] = "global",
 ) -> McpServerConfig | McpConfigIssue:
     args = value.get("args", [])
     if not isinstance(args, list) or not all(
@@ -405,6 +611,7 @@ def _parse_stdio_server(
             "callTimeoutSeconds",
             120.0,
         ),
+        source=source,
     )
 
 
@@ -459,5 +666,8 @@ __all__ = [
     "McpConfigIssue",
     "McpConfigStore",
     "McpServerConfig",
+    "WORKSPACE_MCP_ENV",
+    "load_effective_mcp_config",
     "load_mcp_config",
+    "workspace_mcp_enabled",
 ]

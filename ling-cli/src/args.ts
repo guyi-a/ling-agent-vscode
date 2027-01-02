@@ -7,7 +7,7 @@ Usage:
 Options:
   -w, --workspace PATH     Workspace to open (default: current directory)
       --resume, --continue Open the most recent session in this workspace
-      --mode MODE          manual | accept-write | auto | plan
+      --mode MODE          manual | accept-write | auto
       --provider ID        Override the configured provider
       --model NAME         Override the configured model (or provider/model)
       --effort LEVEL       low | medium | high | xhigh | max

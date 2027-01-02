@@ -25,7 +25,6 @@ class ApprovalMode(str, Enum):
     MANUAL = "manual"
     ACCEPT_WRITE = "accept-write"
     AUTO = "auto"
-    PLAN = "plan"
 
 
 @dataclass(slots=True, frozen=True)
@@ -159,14 +158,6 @@ _HARMLESS_SIMPLE = {
 _READONLY_LIST = {"get-childitem", "dir", "ls"}
 _READONLY_READ = {"get-content", "cat", "type"}
 _SAFE_GIT_SUBCOMMANDS = {"status", "diff", "log", "show"}
-_SENSITIVE_PATH = re.compile(
-    r"(?:^|[\\/])\.env(?:\.|$)|\.(?:pem|key)$|credential|secret|token|password",
-    re.IGNORECASE,
-)
-_SENSITIVE_CONTENT = re.compile(
-    r"(?:api[_-]?key|secret|token|password)\s*[:=]",
-    re.IGNORECASE,
-)
 
 
 def _tokens(command: str) -> list[str]:
@@ -438,7 +429,7 @@ def derive_effect(call: ToolCall, workspace: Workspace) -> Effect:
             return UnknownEffect(note="write path is missing or invalid")
         return FilesystemWriteEffect(
             operation="write" if call.name == "write_file" else "edit",
-            path=workspace.resolve(raw_path),
+            path=workspace.resolve_write(raw_path),
         )
 
     if call.name == "run_command":
@@ -480,125 +471,23 @@ def effect_digest(effect: Effect, call: ToolCall) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _sensitive_reason(effect: Effect, call: ToolCall | None) -> str | None:
-    if not isinstance(effect, FilesystemWriteEffect):
-        return None
-    if effect.scope == "global":
-        return "global memory"
-    if _SENSITIVE_PATH.search(str(effect.path)):
-        return "sensitive file"
-    if call is None:
-        return None
-    content = "\n".join(
-        value
-        for key in ("content", "new_text", "newText")
-        if isinstance((value := call.arguments.get(key)), str)
-    )
-    if content and _SENSITIVE_CONTENT.search(content):
-        return "content may contain credentials"
-    return None
-
-
-def plan_mode_denial(effect: Effect) -> str | None:
-    """Return a denial message when plan mode blocks an effect."""
-    if isinstance(effect, ComputerEffect) and effect.classification != "readonly":
-        return (
-            "Plan mode is read-only. Computer actions that control the "
-            "desktop are blocked; use computer_list or computer_observe."
-        )
-    if isinstance(effect, BrowserEffect) and effect.classification != "readonly":
-        return (
-            "Plan mode is read-only. Browser actions that change the page "
-            "are blocked; use extension_status, list_pages, read_state, "
-            "extract, describe_element, wait_for, or scroll."
-        )
-    if isinstance(effect, McpAdminEffect):
-        return (
-            "Plan mode cannot add, remove, enable, disable, or reload MCP "
-            "servers because those operations change future capabilities."
-        )
-    if isinstance(effect, McpEffect):
-        trusted_read = (
-            effect.read_only
-            and effect.trusted_annotations
-            and not effect.destructive
-        )
-        if not trusted_read:
-            return (
-                "Plan mode only allows MCP tools marked read-only by a "
-                "server whose annotations you explicitly trust."
-            )
-    if isinstance(
-        effect,
-        (
-            FilesystemWriteEffect,
-            ProcessExecEffect,
-            UnknownEffect,
-        ),
-    ):
-        return (
-            "Plan mode is read-only. Present a plan with create_plan "
-            "and wait for the user to build it."
-        )
-    return None
-
-
 def approval_reason(
     effect: Effect,
     mode: ApprovalMode = ApprovalMode.MANUAL,
     call: ToolCall | None = None,
 ) -> str | None:
-    if isinstance(effect, (MetaEffect, SubagentEffect)):
-        return None
-    if isinstance(effect, ComputerEffect):
-        if effect.classification == "readonly":
-            return None
-        target = effect.app or effect.window_id or "desktop"
-        return f"computer {effect.operation} ({target})"
     if mode is ApprovalMode.AUTO:
         return None
-    if isinstance(effect, BrowserEffect):
-        if effect.classification == "readonly":
-            return None
-        if effect.classification == "script":
-            return "browser execute_script"
-        return f"browser {effect.action}"
-    if isinstance(effect, McpAdminEffect):
-        target = f" {effect.server}" if effect.server else ""
-        return f"MCP server {effect.operation}{target}"
-    if isinstance(effect, McpEffect):
-        if effect.destructive:
-            return f"MCP destructive tool {effect.server}/{effect.tool}"
-        if effect.transport == "stdio":
-            return f"MCP stdio tool {effect.server}/{effect.tool}"
-        if effect.private_host:
-            return f"MCP private network tool {effect.server}/{effect.tool}"
-        return None
-    if isinstance(effect, UnknownEffect):
-        return effect.note
-    if isinstance(effect, NetworkEffect):
-        return "private network URL is blocked" if effect.private_host else None
-    if isinstance(effect, FilesystemReadEffect):
-        return None
-
-    sensitive = _sensitive_reason(effect, call)
-    if sensitive is not None:
-        return sensitive
-
     if isinstance(effect, FilesystemWriteEffect):
-        return (
-            f"{effect.operation} {effect.path}"
-            if mode is ApprovalMode.MANUAL
-            else None
-        )
-
+        if call is not None and call.name not in ("write_file", "edit_file"):
+            return None
+        if mode is ApprovalMode.MANUAL:
+            return f"{effect.operation} {effect.path}"
+        return None
     if isinstance(effect, ProcessExecEffect):
-        if effect.classification == "destructive":
-            return "destructive command"
-        if effect.classification == "harmless":
+        if call is not None and call.name != "run_command":
             return None
         return f"{effect.classification} command"
-
     return None
 
 
@@ -614,7 +503,6 @@ __all__ = [
     "McpEffect",
     "MetaEffect",
     "NetworkEffect",
-    "plan_mode_denial",
     "ProcessExecEffect",
     "SubagentEffect",
     "UnknownEffect",

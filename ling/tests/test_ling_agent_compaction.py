@@ -85,7 +85,7 @@ def _row(
 
 def test_threshold_uses_reserves() -> None:
     config = CompactionConfig()
-    assert threshold_tokens(config) == 848_000
+    assert threshold_tokens(config) == 917_000
 
 
 def test_rows_from_messages() -> None:

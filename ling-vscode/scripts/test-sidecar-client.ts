@@ -101,6 +101,7 @@ async function main(): Promise<void> {
       baseUrl: "http://192.168.18.80:14000/v1",
       api: "openai-responses",
       headers: { "X-Test": "yes" },
+      supportsVision: true,
     },
     {
       ...process.env,
@@ -123,6 +124,17 @@ async function main(): Promise<void> {
     providerConfigured.LING_API_HEADERS,
     '{"X-Test":"yes"}',
   );
+  assert.equal(providerConfigured.LING_SUPPORTS_VISION, "1");
+  const noVision = buildSidecarEnv(
+    {},
+    { ...process.env, LING_SUPPORTS_VISION: "1" },
+  );
+  assert.equal(noVision.LING_SUPPORTS_VISION, undefined);
+  const noVisionExplicit = buildSidecarEnv(
+    { supportsVision: false },
+    { ...process.env, LING_SUPPORTS_VISION: "1" },
+  );
+  assert.equal(noVisionExplicit.LING_SUPPORTS_VISION, "0");
 
   const anthropic = buildSidecarEnv(
     { api: "anthropic-messages" },

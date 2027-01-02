@@ -32,7 +32,7 @@ export function packageVersion(): string {
   }
 }
 
-export type ApprovalMode = "manual" | "accept-write" | "auto" | "plan";
+export type ApprovalMode = "manual" | "accept-write" | "auto";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type ApiProtocol =
   | "openai-completions"
@@ -98,6 +98,7 @@ export interface ModelSelection {
   apiKey: string;
   headers?: Record<string, string>;
   contextWindowTokens: number;
+  supportsVision?: boolean;
   effort: Effort;
   compositeId: string;
 }
@@ -177,6 +178,7 @@ const CLEARED_ENV = [
   "LING_COMMAND_TIMEOUT_SECONDS",
   "LING_APPROVAL_TIMEOUT_SECONDS",
   "LING_CONTEXT_WINDOW_TOKENS",
+  "LING_SUPPORTS_VISION",
   "LING_KEEP_LAST_USER_TURNS",
   "LING_BROWSER_BRIDGE_PORT",
   "LING_EMBEDDING_MODEL",
@@ -188,6 +190,8 @@ const CLEARED_ENV = [
   "LING_COMPUTER_DENIED_APPS",
   "LING_COMPUTER_AUDIT_ENABLED",
   "LING_STORAGE_ROOT",
+  "LING_ORCA_SKILLS_ROOT",
+  "ORCA_CHAT_SCRATCH_DIR",
 ];
 
 export function defaultConfigPath(): string {
@@ -954,6 +958,9 @@ function selectionFor(
     apiKey: provider.apiKey,
     ...(provider.headers ? { headers: provider.headers } : {}),
     contextWindowTokens,
+    ...(model.supportsVision !== undefined
+      ? { supportsVision: model.supportsVision }
+      : {}),
     effort,
     compositeId: `${provider.id}/${model.id}`,
   };
@@ -1000,6 +1007,86 @@ function findSkillsRoot(): string | undefined {
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
+function findOrcaSkillsRoot(
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const cliCommand = sourceEnv.ORCA_CLI_COMMAND?.trim();
+  if (!cliCommand) {
+    return undefined;
+  }
+  const starts = new Set<string>();
+  const addStart = (value: string): void => {
+    try {
+      starts.add(path.resolve(value));
+    } catch {
+      // Ignore malformed paths from the host environment.
+    }
+  };
+  addStart(cliCommand);
+  try {
+    addStart(fs.realpathSync(cliCommand));
+  } catch {
+    // The command may be a name rather than an existing path.
+  }
+  for (const start of starts) {
+    let current = path.dirname(start);
+    for (let depth = 0; depth < 6; depth += 1) {
+      for (const relative of [
+        ["native-chat-visuals", "skills"],
+        ["Resources", "native-chat-visuals", "skills"],
+        ["resources", "native-chat-visuals", "skills"],
+      ]) {
+        const candidate = path.join(current, ...relative);
+        if (
+          fs.existsSync(
+            path.join(candidate, "orca-chat-visuals", "SKILL.md"),
+          )
+        ) {
+          return candidate;
+        }
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        break;
+      }
+      current = parent;
+    }
+  }
+  return undefined;
+}
+
+function resolveOrcaChatScratchDir(
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const userData = sourceEnv.ORCA_USER_DATA_PATH?.trim();
+  const sessionId = sourceEnv.ORCA_AGENT_SESSION_ID?.trim();
+  let target: string | undefined;
+  if (userData && sessionId) {
+    const digest = createHash("sha256")
+      .update(sessionId, "utf8")
+      .digest("hex")
+      .slice(0, 32);
+    target = path.join(path.resolve(userData), "chat-scratch", digest);
+  } else {
+    const explicit = sourceEnv.ORCA_CHAT_SCRATCH_DIR?.trim();
+    if (explicit && path.isAbsolute(explicit)) {
+      target = path.resolve(explicit);
+    }
+  }
+  if (!target) {
+    return undefined;
+  }
+  try {
+    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+    if (!fs.statSync(target).isDirectory()) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return target;
+}
+
 export function buildSidecarEnv(
   config: LingConfig,
   options: CliOptions,
@@ -1035,6 +1122,9 @@ export function buildSidecarEnv(
     "LING_CONTEXT_WINDOW_TOKENS",
     selection.contextWindowTokens,
   );
+  if (selection.supportsVision !== undefined) {
+    env.LING_SUPPORTS_VISION = selection.supportsVision ? "1" : "0";
+  }
   setIf(env, "LING_MAX_STEPS", normalized.maxSteps);
   setIf(env, "LING_MAX_PARALLEL_TOOLS", normalized.maxParallelTools);
   setIf(
@@ -1081,6 +1171,16 @@ export function buildSidecarEnv(
   const skillsRoot = findSkillsRoot();
   if (skillsRoot) {
     env.LING_SKILLS_ROOT = skillsRoot;
+  }
+  if (surface === "orca") {
+    const orcaSkillsRoot = findOrcaSkillsRoot(process.env);
+    if (orcaSkillsRoot) {
+      env.LING_ORCA_SKILLS_ROOT = orcaSkillsRoot;
+    }
+    const orcaScratchDir = resolveOrcaChatScratchDir(process.env);
+    if (orcaScratchDir) {
+      env.ORCA_CHAT_SCRATCH_DIR = orcaScratchDir;
+    }
   }
   env.PYTHONIOENCODING = "utf-8";
   env.PYTHONUTF8 = "1";

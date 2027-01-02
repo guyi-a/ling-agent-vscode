@@ -48,10 +48,6 @@ def normalize_change_path(root: Path, raw_path: object) -> str | None:
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None
     path_text = raw_path.replace("\\", "/")
-    if path_text == ".ling":
-        path_text = ".agents"
-    elif path_text.startswith(".ling/"):
-        path_text = ".agents/" + path_text[len(".ling/") :]
     candidate = Path(path_text)
     if candidate.is_absolute():
         return None

@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import re
-from typing import Sequence
+from dataclasses import dataclass
+from typing import Literal, Sequence, TypeAlias
 
 from .config import CompactionConfig, chars_per_token
 from .types import CompactionRecord, CompactionRow
 
 _IMAGE_MARKER = re.compile(r"\[image:\s*[^\]]+\]")
 _IMAGE_TOKENS = 384
+
+UsageEstimateSource: TypeAlias = Literal["assistant_usage", "estimate"]
+
+
+@dataclass(slots=True, frozen=True)
+class TokenUsageEstimate:
+    tokens: int
+    source: UsageEstimateSource
+    estimated: bool
 
 
 def active_rows(
@@ -25,11 +35,11 @@ def active_rows(
     return list(rows)
 
 
-def estimate_tokens(
+def estimate_usage(
     rows: Sequence[CompactionRow],
     active: CompactionRecord | None,
     config: CompactionConfig,
-) -> int:
+) -> TokenUsageEstimate:
     scope = active_rows(rows, active)
     cpt = chars_per_token(config)
 
@@ -43,15 +53,29 @@ def estimate_tokens(
     if anchor_index >= 0:
         anchor = scope[anchor_index]
         assert anchor.total_tokens is not None
-        return anchor.total_tokens + _rough_tokens(
-            scope[anchor_index + 1 :],
-            cpt,
+        tail = scope[anchor_index + 1 :]
+        return TokenUsageEstimate(
+            tokens=max(0, anchor.total_tokens + _rough_tokens(tail, cpt)),
+            source="assistant_usage",
+            estimated=bool(tail),
         )
 
     total = _rough_tokens(scope, cpt)
     if active is not None and active.summary:
         total += len(active.summary) // cpt
-    return total
+    return TokenUsageEstimate(
+        tokens=max(0, total),
+        source="estimate",
+        estimated=True,
+    )
+
+
+def estimate_tokens(
+    rows: Sequence[CompactionRow],
+    active: CompactionRecord | None,
+    config: CompactionConfig,
+) -> int:
+    return estimate_usage(rows, active, config).tokens
 
 
 def _rough_tokens(rows: Sequence[CompactionRow], cpt: int) -> int:
@@ -63,4 +87,10 @@ def _rough_tokens(rows: Sequence[CompactionRow], cpt: int) -> int:
     return chars // cpt + image_tokens
 
 
-__all__ = ["active_rows", "estimate_tokens"]
+__all__ = [
+    "TokenUsageEstimate",
+    "UsageEstimateSource",
+    "active_rows",
+    "estimate_tokens",
+    "estimate_usage",
+]

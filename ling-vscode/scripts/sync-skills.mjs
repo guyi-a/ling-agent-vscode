@@ -10,7 +10,6 @@ const SKILLS = [
   "browser-bridge",
   "frontend-design",
   "computer-use",
-  "ling-self",
 ];
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));

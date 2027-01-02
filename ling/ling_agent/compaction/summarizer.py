@@ -24,6 +24,8 @@ def build_summarizer_messages(
     folded: Sequence[CompactionRow],
     prior_summary: str,
     config: CompactionConfig,
+    *,
+    instructions: str | None = None,
 ) -> list[SummarizeChatMessage]:
     messages: list[SummarizeChatMessage] = [
         SummarizeChatMessage("system", summary_instructions),
@@ -71,6 +73,14 @@ def build_summarizer_messages(
     if len(messages) <= 1:
         return []
 
+    if instructions is not None and instructions.strip():
+        messages.append(
+            SummarizeChatMessage(
+                "user",
+                "Manual compaction focus from the user:\n"
+                + instructions.strip(),
+            )
+        )
     messages.append(SummarizeChatMessage("user", trigger_prompt))
     return messages
 

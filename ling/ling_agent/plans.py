@@ -10,7 +10,7 @@ PLANS_DIRECTORY = ".agents/plans"
 MAX_PLAN_CHARS = 100_000
 MAX_SLUG_CHARS = 40
 
-_SLUG_CHARS = re.compile(r"[^a-z0-9]+")
+_SLUG_CHARS = re.compile(r"[^\w]+|_")
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 
 
@@ -28,6 +28,30 @@ class PlanStore:
     def bind(self, *, session_id: str | None, run_id: str | None) -> None:
         self._session_id = session_id
         self._run_id = run_id
+        if self._current is None and session_id:
+            restored = self._latest_for_session(session_id)
+            if restored is not None:
+                self._current = restored
+                self._created_at = _frontmatter_value(restored, "created")
+
+    def _latest_for_session(self, session_id: str) -> Path | None:
+        if not self.root.is_dir():
+            return None
+        candidates = sorted(
+            self.root.glob("*.md"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        marker = f"session: {session_id}"
+        for path in candidates:
+            try:
+                head = path.read_text(encoding="utf-8")[:4096]
+            except OSError:
+                continue
+            parts = head.split("---", 2)
+            if len(parts) == 3 and marker in parts[1]:
+                return path
+        return None
 
     @property
     def current(self) -> Path | None:
@@ -36,8 +60,8 @@ class PlanStore:
     def create(self, markdown: str) -> Path:
         text = _normalize(markdown)
         self.root.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        base = f"{stamp}-{_slug(text)}"
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        base = f"{stamp}-{_slug(text)}-development-plan"
         path = self.root / f"{base}.md"
         counter = 2
         while path.exists():
@@ -106,6 +130,22 @@ def _slug(markdown: str) -> str:
         )
     slug = _SLUG_CHARS.sub("-", title.lower()).strip("-")
     return slug[:MAX_SLUG_CHARS].strip("-") or "plan"
+
+
+def _frontmatter_value(path: Path, key: str) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.startswith("---\n"):
+        return None
+    header = text.split("\n---", 1)[0]
+    prefix = f"{key}: "
+    for line in header.splitlines():
+        if line.startswith(prefix):
+            value = line[len(prefix):].strip()
+            return value or None
+    return None
 
 
 def _now() -> str:

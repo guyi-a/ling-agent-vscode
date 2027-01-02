@@ -38,6 +38,7 @@ eval-data/
 /logs/
 **/.agents/plans/
 **/.agents/settings.local.json
+**/.agents/hooks.log
 
 # OS / editor
 .DS_Store

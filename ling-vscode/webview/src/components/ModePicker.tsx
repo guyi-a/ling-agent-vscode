@@ -17,22 +17,17 @@ const MODES: Array<{
   {
     value: "manual",
     label: "Manual",
-    title: "Ask before writes and normal commands",
+    title: "Ask before file edits and non-whitelisted commands",
   },
   {
     value: "accept-write",
     label: "Edit automatically",
-    title: "Allow workspace writes, ask before normal commands",
+    title: "Allow file edits, ask before non-whitelisted commands",
   },
   {
     value: "auto",
     label: "Auto",
-    title: "Allow every operation except desktop control approval",
-  },
-  {
-    value: "plan",
-    label: "Plan",
-    title: "Explore the code and present a plan before editing",
+    title: "Allow every operation without approval",
   },
 ];
 

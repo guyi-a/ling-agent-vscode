@@ -31,6 +31,21 @@ export interface TimelineEntry {
     status?: string;
     details?: string[];
     detail?: JsonObject;
+    arguments?: JsonObject;
+    output?: string;
+    error?: string | null;
+    exitCode?: number;
+    mode?: string;
+    timedOut?: boolean;
+    cancelled?: boolean;
+    truncated?: boolean;
+    taskId?: string;
+    logPath?: string;
+    writeMeta?: {
+      previousContent?: string | null;
+      previousExists?: boolean;
+      previousTruncated?: boolean;
+    };
   };
   approval?: {
     id?: string;
@@ -50,6 +65,7 @@ export interface ApprovalAllowAlways {
 
 export interface ApprovalRequest {
   id: string;
+  callId?: string;
   tool: string;
   action?: string;
   target?: string;
@@ -122,6 +138,17 @@ export interface SessionSnapshot {
   runs?: RunInfo[];
   readOnly?: boolean;
   approvalMode?: string;
+  planMode?: boolean;
+  title?: string | null;
+}
+
+export interface ContextUsage {
+  contextWindowTokens?: number;
+  usedTokens?: number;
+  usedTokensSource?: string;
+  usedTokensEstimated?: boolean;
+  thresholdTokens?: number;
+  compaction?: JsonObject;
 }
 
 export interface UiEvent {

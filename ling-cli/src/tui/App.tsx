@@ -16,6 +16,12 @@ import {
   writeConfigRecord,
   writeMergedConfigRecord,
 } from "../config.js";
+import {
+  isValidCommandName,
+  parseCommandsList,
+  parseSkillsList,
+  RESERVED_COMMAND_NAMES,
+} from "../acp/commands.js";
 import type { SidecarClient } from "../rpc.js";
 import {
   CONFIG_FIELDS,
@@ -57,9 +63,11 @@ const HELP = [
   "  /index                        build or refresh the code index",
   "  /index-status                 show code index status",
   "  /changes [runId]              show the latest run's file changes",
-  "  /mode [manual|accept-write|auto|plan]",
+  "  /mode [manual|accept-write|auto]",
   "  /effort [low|medium|high|xhigh|max]",
   "  /status                       refresh the snapshot",
+  "  /<command-name> [args]        run a custom command from .agents/commands",
+  "  /<skill-name> [args]          run an available skill",
   "  /quit                         exit",
   "",
   "Keys: Enter send · Shift+Tab mode · Ctrl+Alt+T thinking · Esc interrupt/close · Ctrl+C exit · Ctrl+D exit",
@@ -215,13 +223,12 @@ async function prepareAttachment(
   };
 }
 
-const MODES = ["manual", "accept-write", "auto", "plan"] as const;
+const MODES = ["manual", "accept-write", "auto"] as const;
 
 const MODE_COLORS: Record<string, string> = {
   manual: "blue",
   "accept-write": "yellow",
   auto: "green",
-  plan: "magenta",
 };
 
 const TOOL_COLORS: Record<string, string> = {
@@ -998,9 +1005,99 @@ export function App({
     initialSnapshot.sessionId ?? undefined,
   );
   const [commandIndex, setCommandIndex] = useState(0);
+  const [customCommands, setCustomCommands] = useState<CommandSpec[]>([]);
+  const [skillCommands, setSkillCommands] = useState<CommandSpec[]>([]);
   const heldStaticKey = useMemo(
     () => heldAssistantStaticKey(entries),
     [entries],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const [commandsResult, skillsResult] = await Promise.allSettled([
+        client.call<JsonObject>(
+          "commands.list",
+          { workspaceRoot: workspace },
+          15_000,
+        ),
+        client.call<JsonObject>(
+          "skills.list",
+          { workspaceRoot: workspace },
+          15_000,
+        ),
+      ]);
+      if (!alive) {
+        return;
+      }
+      const localNames = new Set(COMMANDS.map((command) => command.name));
+      const custom =
+        commandsResult.status === "fulfilled"
+          ? parseCommandsList(commandsResult.value)
+              .filter(
+                (command) =>
+                  isValidCommandName(command.name) &&
+                  !localNames.has(command.name.toLowerCase()) &&
+                  !RESERVED_COMMAND_NAMES.has(command.name.toLowerCase()),
+              )
+              .map((command) => ({
+                name: command.name,
+                description: command.argumentHint
+                  ? `${command.description} · ${command.argumentHint}`
+                  : command.description,
+              }))
+          : [];
+      setCustomCommands(custom);
+      const customNames = new Set(
+        custom.map((command) => command.name.toLowerCase()),
+      );
+      const skills =
+        skillsResult.status === "fulfilled"
+          ? parseSkillsList(skillsResult.value)
+              .filter(
+                (skill) =>
+                  isValidCommandName(skill.name) &&
+                  skill.userInvocable !== false &&
+                  !localNames.has(skill.name.toLowerCase()) &&
+                  !RESERVED_COMMAND_NAMES.has(skill.name.toLowerCase()) &&
+                  !customNames.has(skill.name.toLowerCase()),
+              )
+              .map((skill) => ({
+                name: skill.name,
+                description: skill.argumentHint
+                  ? `${skill.description} · ${skill.argumentHint}`
+                  : skill.description,
+              }))
+          : [];
+      setSkillCommands(skills);
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [client, workspace]);
+
+  const allCommands = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: CommandSpec[] = [];
+    for (const command of [...COMMANDS, ...customCommands, ...skillCommands]) {
+      const key = command.name.toLowerCase();
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      merged.push(command);
+    }
+    return merged;
+  }, [customCommands, skillCommands]);
+  const promptCommandNames = useMemo(
+    () =>
+      new Set(
+        [...customCommands, ...skillCommands].map((command) =>
+          command.name.toLowerCase(),
+        ),
+      ),
+    [customCommands, skillCommands],
   );
 
   const commandQuery = input.startsWith("/") ? input.slice(1) : "";
@@ -1015,11 +1112,11 @@ export function App({
   const commandMatches = useMemo(
     () =>
       commandMenuVisible
-        ? COMMANDS.filter((command) =>
+        ? allCommands.filter((command) =>
             command.name.startsWith(commandQuery.toLowerCase()),
           )
         : [],
-    [commandMenuVisible, commandQuery],
+    [allCommands, commandMenuVisible, commandQuery],
   );
 
   useEffect(() => {
@@ -1333,6 +1430,7 @@ export function App({
             attachments: sending,
             selections: [],
             activePaths: [],
+            displayText: prompt.trim(),
           },
           30_000,
         );
@@ -2047,9 +2145,9 @@ export function App({
             return;
           }
           if (
-            !["manual", "accept-write", "auto", "plan"].includes(argument)
+            !["manual", "accept-write", "auto"].includes(argument)
           ) {
-            setNotice("Mode must be manual, accept-write, auto, or plan.");
+            setNotice("Mode must be manual, accept-write, or auto.");
             return;
           }
           try {
@@ -2115,6 +2213,10 @@ export function App({
           exit();
           return;
         default:
+          if (promptCommandNames.has(name.toLowerCase())) {
+            void sendPrompt(command, attachments);
+            return;
+          }
           setNotice(`Unknown command: /${name}. Try /help.`);
       }
     },
@@ -2131,6 +2233,8 @@ export function App({
       openConfigEditor,
       openSession,
       resetConversation,
+      sendPrompt,
+      promptCommandNames,
       workspace,
     ],
   );

@@ -59,6 +59,7 @@ def resolve_model_spec(
     base_url: str,
     api_key: str,
     headers: dict[str, str] | None = None,
+    supports_vision: bool | None = None,
 ) -> tuple[Model, StreamFunction]:
     """Resolve an explicit provider/model spec for session-level switching."""
     protocol = _api_protocol_for(api)
@@ -80,6 +81,7 @@ def resolve_model_spec(
         api=protocol,
         name=resolved_model,
         base_url=resolved_base_url,
+        supports_vision=supports_vision,
     )
     return resolved, _create_stream(
         protocol,
@@ -129,12 +131,22 @@ def resolve_model(
             "LING_API_BASE_URL",
             _default_base_url(protocol),
         ),
+        supports_vision=_env_supports_vision(),
     )
 
     headers = _env_headers()
     if protocol == ANTHROPIC_MESSAGES:
         _log_anthropic_protocol()
     return resolved, _create_stream(protocol, api_key, headers)
+
+
+def _env_supports_vision() -> bool | None:
+    raw = os.environ.get("LING_SUPPORTS_VISION", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
 
 
 def _create_stream(

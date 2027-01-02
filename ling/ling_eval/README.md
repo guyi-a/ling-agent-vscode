@@ -130,3 +130,51 @@ python -m pytest tests/test_ling_eval_headless.py tests/test_ling_eval_swebench.
 ```
 
 `test_ling_eval_headless.py` 使用 `tests/fake_eval_sidecar.py` 模拟 sidecar，覆盖完成、审批、失败和超时取消四条路径；`test_ling_eval_swebench.py` 覆盖实例加载、隐藏字段隔离和本地仓库 patch 导出。
+
+## 提示词基线与场景评测
+
+提示词重构与回归使用两个只读脚本（不修改运行时状态）：
+
+```bash
+cd ling
+.venv/bin/python -m ling_eval.prompt_baseline   # 输出完整提示词/工具清单与 fixture 基线 JSON
+.venv/bin/python -m ling_eval.prompt_eval       # 离线 10 个提示词 fixture 场景检查
+```
+
+`prompt_baseline.py` 使用固定工作区路径，便于比较 section/工具描述/schema 字符数与稳定前缀 hash；`prompt_eval.py` 默认离线运行，不依赖网络。
+
+可选轻量模型评测（会访问外部模型服务；只读取本机 Ling 配置中的 provider/model/key，不打印 key，响应文本与长度写入 `--output`）：
+
+```bash
+.venv/bin/python -m ling_eval.prompt_eval --live \
+  --model deepseek/deepseek-flash \
+  --model sub2api/gpt-5.6-sol \
+  --scenario self_intro --max-tokens 300 --timeout 45 \
+  --output /tmp/prompt-live.json
+```
+
+没有 `--model` 时使用 Ling 配置的 active provider/model；可用 `--scenario` 重复指定场景。
+
+
+## 性能基准
+
+在 `ling/` 目录下运行固定、离线的本地基准（不访问网络）：
+
+```bash
+.venv/bin/python -m ling_eval.perf_benchmark
+.venv/bin/python -m ling_eval.perf_benchmark --json
+```
+
+覆盖 timeline 长历史与实时 stream、100 条 memory 的 prompt 构建、技能加载、基础工具构建、MCP 懒启动（缓存 manifest、零连接）和 4 MB 图片附件读取，用于验证性能优化前后无退化。
+
+
+## ACP 冒烟
+
+在仓库根目录构建 `ling-cli` 后，用真实 `ling acp` + 内置 sidecar + 本地假 OpenAI-compatible provider 跑可重复的协议冒烟（不使用外部网络或真实 key）：
+
+```bash
+cd ling
+.venv/bin/python -m ling_eval.acp_smoke
+```
+
+脚本覆盖 `initialize`、`session/new`、`session/resume`、图片 prompt、自定义命令与 `@file` 提及、`available_commands_update`、`usage_update`/标题、工具调用更新、`/compact` 与 `session/delete`；失败时退出非 0 并输出 stderr 尾部。

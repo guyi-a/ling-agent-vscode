@@ -87,6 +87,7 @@ from .storage import (
     StorageError,
 )
 from .streaming import StreamFrameBuffer
+from .titles import derive_session_title, normalize_session_title
 
 
 def _now_ms() -> int:
@@ -156,14 +157,20 @@ class Session:
         *,
         workspace_root: str | Path,
         title: str | None = None,
+        session_id: str | None = None,
         context: Context | None = None,
         sink: EventSink | None = None,
         frames: StreamFrameBuffer | None = None,
         approvals: ApprovalManager | None = None,
     ) -> "Session":
+        if session_id is not None:
+            if not isinstance(session_id, str) or not session_id.strip():
+                raise ValueError("session_id must be a non-empty string")
+            if await store.get_session(session_id) is not None:
+                raise SessionStateError(f"Session already exists: {session_id}")
         now = _now_ms()
         record = SessionRecord(
-            session_id=_new_id("session"),
+            session_id=session_id or _new_id("session"),
             workspace_root=Path(workspace_root),
             title=title,
             status="idle",
@@ -203,11 +210,11 @@ class Session:
             approvals=approvals,
         )
         events = await store.load_committed(session_id)
-        session.active_compaction = _find_latest_compaction(events)
+        session.active_compaction = latest_compaction_record(events)
         if (
             session.active_compaction is not None
             and session.context.messages
-            and not _compaction_matches_context(
+            and not compaction_matches_context(
                 session.active_compaction,
                 session.context.messages,
             )
@@ -231,6 +238,22 @@ class Session:
     def approval_mode(self) -> ApprovalMode:
         return self.record.approval_mode
 
+    @property
+    def plan_mode(self) -> bool:
+        return self.record.plan_mode
+
+    async def set_plan_mode(self, plan_mode: bool) -> None:
+        updated_at = _now_ms()
+        await self.store.set_plan_mode(
+            self.session_id,
+            plan_mode,
+            updated_at=updated_at,
+        )
+        self.record = replace(
+            self.record,
+            plan_mode=plan_mode,
+            updated_at=updated_at,
+        )
     async def set_approval_mode(self, mode: ApprovalMode) -> None:
         updated_at = _now_ms()
         await self.store.set_approval_mode(
@@ -243,6 +266,23 @@ class Session:
             approval_mode=mode,
             updated_at=updated_at,
         )
+
+    async def set_title(self, title: str) -> str:
+        normalized = normalize_session_title(title)
+        if normalized is None:
+            raise ValueError("title must not be empty")
+        updated_at = _now_ms()
+        await self.store.set_session_title(
+            self.session_id,
+            normalized,
+            updated_at=updated_at,
+        )
+        self.record = replace(
+            self.record,
+            title=normalized,
+            updated_at=updated_at,
+        )
+        return normalized
 
     async def commit_compaction(self, record: CompactionRecord) -> None:
         if self._run_id is None:
@@ -268,6 +308,30 @@ class Session:
             ),
             step=self._turn_counter,
             turn_id=turn_id,
+        )
+        self.active_compaction = record
+
+    async def commit_manual_compaction(
+        self,
+        record: CompactionRecord,
+    ) -> None:
+        if self._run_id is not None:
+            raise SessionStateError("Cannot compact while a run is active")
+        await self._commit(
+            CompactionApplied(
+                compaction_id=record.id,
+                through_message_id=record.through_message_id,
+                summary=UserMessage(
+                    content=record.summary,
+                    timestamp=_now_ms(),
+                ),
+                replaced_message_ids=tuple(record.replaced_message_ids),
+                replaced_count=record.replaced_count,
+                estimated_tokens=record.estimated_tokens,
+            ),
+            step=0,
+            turn_id=record.id,
+            run_id=f"compaction-{record.id}",
         )
         self.active_compaction = record
 
@@ -298,6 +362,16 @@ class Session:
             step=0,
             turn_id=run_id,
         )
+        if not (self.record.title or "").strip():
+            await self.set_title(
+                derive_session_title(
+                    display_text=display_text,
+                    message=user_message,
+                    attachments=attachments,
+                    selections=selections,
+                    workspace_root=self.record.workspace_root,
+                )
+            )
         await self._commit(
             UserMessageCommitted(
                 message=user_message,
@@ -775,7 +849,7 @@ class Session:
         return envelope
 
 
-def _find_latest_compaction(events) -> CompactionRecord | None:
+def latest_compaction_record(events) -> CompactionRecord | None:
     latest: CompactionRecord | None = None
     replaced_message_ids: list[str] = []
     for envelope in events:
@@ -795,7 +869,7 @@ def _find_latest_compaction(events) -> CompactionRecord | None:
     return latest
 
 
-def _compaction_matches_context(
+def compaction_matches_context(
     record: CompactionRecord,
     messages,
 ) -> bool:
@@ -827,6 +901,10 @@ class SessionApprovalHandler:
         self._session = session
         self._handler = handler
         self._feedback: dict[str, str] = {}
+        self._cancel_reasons: dict[str, str] = {}
+
+    def set_cancel_reason(self, approval_id: str, reason: str) -> None:
+        self._cancel_reasons[approval_id] = reason
 
     async def request(self, request: ApprovalRequest) -> ApprovalDecision:
         approval_id = await self._session.commit_approval_requested(request)
@@ -837,7 +915,7 @@ class SessionApprovalHandler:
         except AgentFatalError:
             raise
         except BaseException as exc:
-            reason = (
+            reason = self._cancel_reasons.pop(approval_id, None) or (
                 "interrupted"
                 if isinstance(exc, asyncio.CancelledError)
                 else "Approval handler failed"
@@ -852,6 +930,8 @@ class SessionApprovalHandler:
                 reason=reason,
             )
             raise
+        finally:
+            self._cancel_reasons.pop(approval_id, None)
 
         if not isinstance(result, ApprovalDecision):
             result = ApprovalDecision.DENY
