@@ -147,18 +147,24 @@ def _write_mcp_config(path: Path, servers: dict[str, Any]) -> None:
     )
 
 
+def _legacy_mcp_path(home: Path) -> Path:
+    if os.name == "nt":
+        return home / "AppData" / "Roaming" / "Ling" / "mcp.json"
+    return (
+        home
+        / "Library"
+        / "Application Support"
+        / "Ling"
+        / "mcp.json"
+    )
+
+
 def test_legacy_mcp_config_migrates_to_shared_agents_path() -> None:
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         workspace = home / "workspace"
         workspace.mkdir()
-        legacy = (
-            home
-            / "Library"
-            / "Application Support"
-            / "Ling"
-            / "mcp.json"
-        )
+        legacy = _legacy_mcp_path(home)
         _write_mcp_config(
             legacy,
             {"legacy": {"url": "https://example.com/mcp"}},
@@ -170,6 +176,7 @@ def test_legacy_mcp_config_migrates_to_shared_agents_path() -> None:
                 {
                     "HOME": temp,
                     "USERPROFILE": temp,
+                    "APPDATA": str(home / "AppData" / "Roaming"),
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
@@ -182,7 +189,8 @@ def test_legacy_mcp_config_migrates_to_shared_agents_path() -> None:
             assert legacy.is_file()
             assert config.path == canonical.resolve()
             assert [server.name for server in config.servers] == ["legacy"]
-            assert (canonical.stat().st_mode & 0o777) == 0o600
+            if os.name != "nt":
+                assert (canonical.stat().st_mode & 0o777) == 0o600
 
 
 def test_existing_shared_mcp_config_wins_over_legacy() -> None:
@@ -190,13 +198,7 @@ def test_existing_shared_mcp_config_wins_over_legacy() -> None:
         home = Path(temp)
         workspace = home / "workspace"
         workspace.mkdir()
-        legacy = (
-            home
-            / "Library"
-            / "Application Support"
-            / "Ling"
-            / "mcp.json"
-        )
+        legacy = _legacy_mcp_path(home)
         _write_mcp_config(
             legacy,
             {"legacy": {"url": "https://legacy.example.com/mcp"}},
@@ -213,6 +215,7 @@ def test_existing_shared_mcp_config_wins_over_legacy() -> None:
                 {
                     "HOME": temp,
                     "USERPROFILE": temp,
+                    "APPDATA": str(home / "AppData" / "Roaming"),
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
@@ -230,13 +233,7 @@ def test_legacy_mcp_migration_failure_falls_back_read_only() -> None:
         home = Path(temp)
         workspace = home / "workspace"
         workspace.mkdir()
-        legacy = (
-            home
-            / "Library"
-            / "Application Support"
-            / "Ling"
-            / "mcp.json"
-        )
+        legacy = _legacy_mcp_path(home)
         _write_mcp_config(
             legacy,
             {"legacy": {"url": "https://example.com/mcp"}},
@@ -253,6 +250,7 @@ def test_legacy_mcp_migration_failure_falls_back_read_only() -> None:
                 {
                     "HOME": temp,
                     "USERPROFILE": temp,
+                    "APPDATA": str(home / "AppData" / "Roaming"),
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
@@ -422,13 +420,7 @@ def test_mcp_config_store_migrates_legacy_before_writing() -> None:
         home = Path(temp)
         workspace = home / "workspace"
         workspace.mkdir()
-        legacy = (
-            home
-            / "Library"
-            / "Application Support"
-            / "Ling"
-            / "mcp.json"
-        )
+        legacy = _legacy_mcp_path(home)
         _write_mcp_config(
             legacy,
             {"legacy": {"url": "https://example.com/mcp"}},
@@ -440,6 +432,7 @@ def test_mcp_config_store_migrates_legacy_before_writing() -> None:
                 {
                     "HOME": temp,
                     "USERPROFILE": temp,
+                    "APPDATA": str(home / "AppData" / "Roaming"),
                     "LING_MCP_CONFIG": "",
                     "LING_WORKSPACE_MCP": "",
                 },
